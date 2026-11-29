@@ -522,16 +522,20 @@ class MainActivity : AppCompatActivity() {
             Snackbar.make(binding.screen, getString(R.string.nothing_recorded, why), Snackbar.LENGTH_LONG).show()
             return
         }
-        MediaScannerConnection.scanFile(this, (report.files + listOfNotNull(report.wavFile)).map { it.absolutePath }.toTypedArray(), null, null)
+        MediaScannerConnection.scanFile(this, (report.files + report.wavFiles).map { it.absolutePath }.toTypedArray(), null, null)
         val length = formatTime(report.durationUs / 1000)
         val lines = mutableListOf(
-            if (report.wavFile != null) getString(R.string.saved_with_wav, file.name, length)
+            if (report.wavFiles.isNotEmpty()) getString(R.string.saved_with_wav, file.name, length)
             else getString(R.string.saved, file.name, length)
         )
         if (report.files.size > 1) {
             lines.add(getString(R.string.saved_in_parts, report.files.drop(1).joinToString(", ") { it.name }))
         }
-        report.wavFile?.parentFile?.takeIf { it != file.parentFile }?.let { wavDir ->
+        if (report.wavFiles.size > 1) {
+            lines.add(getString(R.string.wav_in_parts, report.wavFiles.drop(1).joinToString(", ") { it.name }))
+        }
+        report.wavError?.let { lines.add(getString(R.string.wav_failed, (it.message ?: it.toString()).trimEnd('.', ' '))) }
+        report.wavFiles.firstOrNull()?.parentFile?.takeIf { it != file.parentFile }?.let { wavDir ->
             val shown = try {
                 wavDir.toRelativeString(Environment.getExternalStorageDirectory())
             } catch (_: IllegalArgumentException) {

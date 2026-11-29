@@ -57,7 +57,7 @@ fun endTake(encoder: PcmEncoder, failure: Throwable?, capturedBytes: Long): Thro
 class WavPcmEncoder(
     private val spec: AudioFormatSpec,
     private val outputFile: File
-) : PcmEncoder {
+) : PcmEncoder, WavPart {
 
     private var raf: RandomAccessFile? = null
 
@@ -72,11 +72,16 @@ class WavPcmEncoder(
         raf?.write(data, 0, len)
     }
 
+    /** [encode] from [offset] in [data]. (Not in the voice recorder's copy.) */
+    override fun write(data: ByteArray, offset: Int, length: Int) {
+        raf?.write(data, offset, length)
+    }
+
     /**
      * Cuts the sound written so far to its first [frames] frames, if it is longer: a video's WAV
      * ends where its picture does. (Not in the voice recorder's copy.)
      */
-    fun truncate(frames: Long) {
+    override fun truncate(frames: Long) {
         val f = raf ?: return
         val end = HEADER_BYTES + frames * spec.channels * BITS_PER_SAMPLE / 8
         if (f.length() > end) f.setLength(end)

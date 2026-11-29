@@ -106,8 +106,11 @@ rate the AAC encoder claims but doesn't do. The WAV, when kept, has the capture 
   file at 95 % of its implicit 4 GiB. Within 64 MB of the limit (room for the index and for the
   picture until the next keyframe, at most a second), the file ends at the next keyframe and the take goes on in
   `<name>_part2.mp4`, `_part3`, ..., each starting at 0 with a keyframe. The sound before the
-  keyframe goes to the old file, which stays open until the sound has passed that point. The WAV
-  stays one file.
+  keyframe goes to the old file, which stays open until the sound has passed that point.
+- The WAV (`WavTrack`) has a limit of its own: RIFF's sizes are 32-bit, so 4 GiB, six hours of
+  48 kHz stereo; a longer take's WAV goes on in `<name>_part2.wav`, .... A WAV write that fails
+  (a card removed) ends the WAV, keeping what it got, not the take: the WAV is a copy, and the
+  video has its own sound.
 - The WAV goes beside the video, except where Android won't let the app make a sound file:
   without "All files access" (Android 11 and later), an app may make in a shared folder only the
   kind of file it is for, and Movies (the default folder), DCIM and Pictures take no sound. Then the

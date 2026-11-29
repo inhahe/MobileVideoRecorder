@@ -96,9 +96,16 @@ class AudioCapture(
     private var worker: Thread? = null
     private var audioRecord: AudioRecord? = null
     private var aac: AacTrack? = null
-    private var wav: WavPcmEncoder? = null
+    private var wav: WavTrack? = null
     private var aligner: Aligner? = null
     @Volatile private var failure: Throwable? = null
+
+    /** The WAV's files, in order ([wavFile], then any parts after it); read after [stop]. */
+    val wavFiles = ArrayList<File>()
+
+    /** What ended the WAV before the take did, if anything did; read after [stop]. */
+    @Volatile var wavError: Throwable? = null
+        private set
 
     private val frameBytes = 2 * spec.channels
     private val channelMask =
@@ -123,7 +130,7 @@ class AudioCapture(
         audioRecord = ar
         try {
             aac = AacTrack(spec, muxer).also { it.start() }
-            wav = wavFile?.let { file -> WavPcmEncoder(spec, file).also { it.start() } }
+            wav = wavFile?.let { file -> WavTrack(open = { n -> openWavPart(file, n) }, frameBytes = frameBytes).also { it.start() } }
         } catch (t: Throwable) {
             releaseAll()
             throw t
@@ -183,22 +190,31 @@ class AudioCapture(
             }
             try {
                 wav?.let { w ->
-                    val frames = aligner?.fedFrames ?: 0L
-                    if (frames == 0L) {
-                        w.abort()
-                    } else {
-                        if (pictureEndUs >= 0) w.truncate(pictureEndUs * spec.sampleRate / 1_000_000L)
-                        w.finish()
-                    }
+                    w.finish(if (pictureEndUs >= 0) pictureEndUs * spec.sampleRate / 1_000_000L else -1L)
+                    wavError = w.error
                 }
             } catch (t: Throwable) {
                 keep(t)
             }
+            wavFiles.retainAll { it.exists() }
         } finally {
             releaseAll()
             analyzer?.reset()
         }
         error?.let { throw it }
+    }
+
+    /**
+     * Part [n] of the WAV that starts as [first]: [first] itself, then `<name>_part<n+1>.wav`,
+     * never one that exists. Each is listed in [wavFiles] once made.
+     */
+    private fun openWavPart(first: File, n: Int): WavPart {
+        val file = if (n == 0) first
+        else StorageUtil.uniqueFile(first.absoluteFile.parentFile ?: first, "${first.nameWithoutExtension}_part${n + 1}", "wav")
+        return WavPcmEncoder(spec, file).also {
+            it.start()
+            wavFiles.add(file)
+        }
     }
 
     /** Lets go of everything capture holds, finished or not: the microphone, the encoder. */
@@ -228,9 +244,8 @@ class AudioCapture(
         private var aligned = false
         private var dropBytes = 0L
 
-        /** Frames put into the track (and the WAV) so far. Read after the capture thread has ended. */
-        var fedFrames = 0L
-            private set
+        /** Frames put into the track (and the WAV) so far. */
+        private var fedFrames = 0L
         private val maxHeldBytes = spec.sampleRate.toLong() * frameBytes * MAX_HOLD_SECONDS
 
         private inner class Chunk(val startFrame: Long, val data: ByteArray)
@@ -323,7 +338,7 @@ class AudioCapture(
             }
             val ptsUs = fedFrames * 1_000_000L / spec.sampleRate
             aac?.encode(data, off, len, ptsUs)
-            wav?.let { if (off == 0) it.encode(data, len) else it.encode(data.copyOfRange(off, off + len), len) }
+            wav?.write(data, off, len)
             fedFrames += len / frameBytes
         }
     }

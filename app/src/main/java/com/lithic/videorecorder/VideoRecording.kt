@@ -37,8 +37,13 @@ class VideoRecording(
          * went on in parts. Empty if nothing was recorded (the files are then deleted).
          */
         val files: List<File>,
-        /** The WAV copy of the sound, or null. */
-        val wavFile: File?,
+        /**
+         * The WAV copy of the sound, in order: one, unless it outgrew what a WAV holds (4 GiB) and
+         * went on in parts. Empty when not kept, or when nothing was recorded.
+         */
+        val wavFiles: List<File>,
+        /** What ended the WAV before the take did (the take went on), if anything did. */
+        val wavError: Throwable?,
         val durationUs: Long,
         val clips: ClipRecord,
         /** What ended the recording early or spoiled part of it, if anything did. */
@@ -117,11 +122,12 @@ class VideoRecording(
         }
         if (!kept) {
             muxer.madeFiles.forEach { it.delete() }
-            wavFile?.delete()
+            deleteWav()
         }
         return Report(
             files = if (kept) muxer.files else emptyList(),
-            wavFile = wavFile?.takeIf { kept && it.exists() },
+            wavFiles = if (kept) audio.wavFiles.toList() else emptyList(),
+            wavError = audio.wavError,
             durationUs = muxer.videoEndUs,
             clips = audio.clips,
             error = errors.firstOrNull(),
@@ -135,6 +141,11 @@ class VideoRecording(
         try { audio.stop(pictureEndUs = -1L) } catch (_: Throwable) {}
         try { muxer.finish() } catch (_: Throwable) {}
         muxer.madeFiles.forEach { it.delete() }
+        deleteWav()
+    }
+
+    private fun deleteWav() {
+        audio.wavFiles.forEach { it.delete() }
         wavFile?.delete()
     }
 }
