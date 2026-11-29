@@ -123,4 +123,5 @@
     <string name="folder_not_writable">This folder can\'t be written to</string>
     <string name="folder_off_limits">This folder is off-limits</string>
     <string name="no_subfolders">(no sub-folders)</string>
+    <string name="no_settings_screen">This phone has no screen for that here: look in Settings › Apps › Special app access › All files access.</string>
 </resources>

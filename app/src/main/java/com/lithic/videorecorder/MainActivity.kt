@@ -781,12 +781,28 @@ class MainActivity : AppCompatActivity() {
         setupDialog = builder.setOnCancelListener { setupDialog = null; advanceSetup() }.show()
     }
 
-    /** The "All files access" screen, or App info where a build has none (some TVs and cars). */
+    /**
+     * This app's "All files access" switch. A build without that screen may still have the list of
+     * every app's switch; failing both, App info; failing even that (some TVs and cars), the user
+     * is told where to look.
+     */
     private fun openAllFilesAccess() {
+        for (intent in listOfNotNull(PermissionUtil.allFilesAccessIntent(this), PermissionUtil.allFilesAccessListIntent())) {
+            try {
+                allFilesAccessLauncher.launch(intent)
+                return
+            } catch (_: ActivityNotFoundException) {
+            }
+        }
+        openAppInfo()
+    }
+
+    /** App info for this app, or where to find it when the build has no such screen. */
+    private fun openAppInfo() {
         try {
-            allFilesAccessLauncher.launch(PermissionUtil.allFilesAccessIntent(this))
-        } catch (_: ActivityNotFoundException) {
             startActivity(PermissionUtil.appDetailsIntent(this))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.no_settings_screen, Toast.LENGTH_LONG).show()
         }
     }
 

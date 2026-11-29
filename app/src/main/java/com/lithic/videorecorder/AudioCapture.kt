@@ -216,10 +216,15 @@ class AudioCapture(
     private fun openWavPart(first: File, n: Int): WavPart {
         val file = if (n == 0) first
         else StorageUtil.uniqueFile(first.absoluteFile.parentFile ?: first, "${first.nameWithoutExtension}_part${n + 1}", "wav")
-        return WavPcmEncoder(spec, file).also {
-            it.start()
-            wavFiles.add(file)
+        val part = WavPcmEncoder(spec, file)
+        try {
+            part.start()
+        } catch (t: Throwable) {
+            part.abort() // a file made but not started holds nothing
+            throw t
         }
+        wavFiles.add(file)
+        return part
     }
 
     /** Lets go of everything capture holds, finished or not: the microphone, the encoder. */
