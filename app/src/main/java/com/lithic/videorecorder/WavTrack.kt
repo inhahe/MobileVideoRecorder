@@ -108,11 +108,15 @@ class WavTrack(
         }
     }
 
+    /** Ends the WAV at [t]: the part keeps what it got, or goes if it got nothing. */
     private fun fail(t: Throwable) {
         error = t
         val part = current ?: return
         current = null
-        try { part.finish() } catch (_: Throwable) {}
+        try {
+            if (framesInPart == 0L) part.abort() else part.finish()
+        } catch (_: Throwable) {
+        }
     }
 
     companion object {

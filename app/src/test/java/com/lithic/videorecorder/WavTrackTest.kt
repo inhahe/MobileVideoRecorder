@@ -97,6 +97,15 @@ class WavTrackTest {
     }
 
     @Test
+    fun aPartWhoseFirstWriteFailsIsDeleted() {
+        val wav = track(failAfter = 0)
+        wav.start()
+        wav.write(frames(5), 0, 5 * FRAME)
+        assertTrue(wav.error is IOException)
+        assertTrue("an empty WAV isn't kept", parts.single().aborted)
+    }
+
+    @Test
     fun aWavThatGotNoSoundIsDeleted() {
         val wav = track()
         wav.start()
