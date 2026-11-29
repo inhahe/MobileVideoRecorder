@@ -102,8 +102,9 @@ rate the AAC encoder claims but doesn't do. The WAV, when kept, has the capture 
 - One take is one MP4, unless it outgrows what a file can hold where it is saved
   (`AvMuxer.fileSizeLimit`): 4 GiB before Android 11, whose `MediaMuxer` writer used 32-bit
   offsets, and on a removable card, which may be FAT32 (Android's API can't tell FAT32 from
-  exFAT). Within 64 MB of the limit (room for the index and for the picture until the next
-  keyframe, at most a second), the file ends at the next keyframe and the take goes on in
+  exFAT). There the limit is 90 % of 4 GiB, 3.87 GB, since before Android 11 the writer stops a
+  file at 95 % of its implicit 4 GiB. Within 64 MB of the limit (room for the index and for the
+  picture until the next keyframe, at most a second), the file ends at the next keyframe and the take goes on in
   `<name>_part2.mp4`, `_part3`, ..., each starting at 0 with a keyframe. The sound before the
   keyframe goes to the old file, which stays open until the sound has passed that point. The WAV
   stays one file.

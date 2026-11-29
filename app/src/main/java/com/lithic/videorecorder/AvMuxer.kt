@@ -140,14 +140,19 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
         if (n == 0) file else StorageUtil.uniqueFile(file.absoluteFile.parentFile ?: file, "${file.nameWithoutExtension}_part${n + 1}", "mp4")
 
     companion object {
-        /** 4 GiB less a byte: the most a file with 32-bit offsets, or on FAT32, can hold. */
-        private const val MAX_32BIT_FILE = (1L shl 32) - 1
+        /**
+         * How large a file may grow where 4 GiB (less a byte) is the most it can hold: 90 % of it.
+         * Before Android 11, MediaMuxer's writer gives a file with 32-bit offsets that limit
+         * implicitly and then stops taking samples at 95 % of it (it counts such a file as
+         * "streamable"), 4.08 GB; 90 % keeps the split, with its margin, before that.
+         */
+        private const val MAX_32BIT_FILE = ((1L shl 32) - 1) / 100 * 90
 
         /**
          * How large one MP4 may grow in [dir]. Before Android 11 MediaMuxer's writer used 32-bit
-         * offsets, which stop a file at 4 GiB. A removable card may be FAT32, which can't hold more
-         * either; whether it is can't be read through Android's API, so files there are kept under
-         * it too. Elsewhere there's no limit worth the name.
+         * offsets, which stop a file short of 4 GiB. A removable card may be FAT32, which can't
+         * hold more either; whether it is can't be read through Android's API, so files there are
+         * kept under it too. Elsewhere there's no limit worth the name.
          */
         fun fileSizeLimit(dir: File): Long {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return MAX_32BIT_FILE
