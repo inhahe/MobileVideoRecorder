@@ -168,36 +168,45 @@ class AudioCapture(
         recording = false
         worker?.join()
         worker = null
-        try { audioRecord?.stop() } catch (_: Throwable) {}
         var error = failure
-        try {
-            if (aac?.finish() == false) muxer.noAudio()
-        } catch (t: Throwable) {
+        fun keep(t: Throwable) {
             if (error == null) error = t
-            muxer.noAudio()
         }
         try {
-            wav?.let { w ->
-                val frames = aligner?.fedFrames ?: 0L
-                if (frames == 0L) {
-                    w.abort()
-                } else {
-                    if (pictureEndUs >= 0) w.truncate(pictureEndUs * spec.sampleRate / 1_000_000L)
-                    w.finish()
-                }
+            try { audioRecord?.stop() } catch (_: Throwable) {}
+            try {
+                if (aac?.finish() == false) muxer.noAudio()
+            } catch (t: Throwable) {
+                keep(t)
+                // No sound will come: the file goes on without it, which may fail in its turn.
+                try { muxer.noAudio() } catch (t2: Throwable) { keep(t2) }
             }
-        } catch (t: Throwable) {
-            if (error == null) error = t
+            try {
+                wav?.let { w ->
+                    val frames = aligner?.fedFrames ?: 0L
+                    if (frames == 0L) {
+                        w.abort()
+                    } else {
+                        if (pictureEndUs >= 0) w.truncate(pictureEndUs * spec.sampleRate / 1_000_000L)
+                        w.finish()
+                    }
+                }
+            } catch (t: Throwable) {
+                keep(t)
+            }
+        } finally {
+            releaseAll()
+            analyzer?.reset()
         }
-        releaseAll()
-        analyzer?.reset()
         error?.let { throw it }
     }
 
+    /** Lets go of everything capture holds, finished or not: the microphone, the encoder. */
     private fun releaseAll() {
         audioRecord?.removeOnRoutingChangedListener(routingListener)
         audioRecord?.release()
         audioRecord = null
+        aac?.release()
         aac = null
         wav = null
         aligner = null
@@ -381,6 +390,17 @@ private class AacTrack(private val spec: AudioFormatSpec, private val muxer: AvM
     }
 
     /**
+     * Lets go of the encoder, without ending its stream if [finish] hasn't: after a failed start,
+     * say. Does nothing once released.
+     */
+    fun release() {
+        val c = codec ?: return
+        codec = null
+        try { c.stop() } catch (_: Throwable) {}
+        try { c.release() } catch (_: Throwable) {}
+    }
+
+    /**
      * Ends the stream and waits for its last frames to reach the muxer. Returns whether any sound
      * sample reached it (false: the file has no sound track).
      */
@@ -400,9 +420,7 @@ private class AacTrack(private val spec: AudioFormatSpec, private val muxer: AvM
             }
             while (!sawOutputEos && System.currentTimeMillis() < deadline) drain(endOfStream = true)
         } finally {
-            try { c.stop() } catch (_: Throwable) {}
-            try { c.release() } catch (_: Throwable) {}
-            codec = null
+            release()
         }
         return samplesWritten > 0
     }
