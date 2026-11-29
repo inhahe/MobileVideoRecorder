@@ -62,7 +62,4 @@ object PermissionUtil {
         Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.parse("package:${ctx.packageName}")
         }
-
-    fun allPermissionsGranted(ctx: Context): Boolean =
-        hasCameraPermission(ctx) && hasMicPermission(ctx) && hasStoragePermission(ctx)
 }

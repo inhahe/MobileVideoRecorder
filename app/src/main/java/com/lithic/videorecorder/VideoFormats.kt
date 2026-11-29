@@ -1,6 +1,5 @@
 package com.lithic.videorecorder
 
-import kotlin.math.roundToInt
 
 /** A picture size in pixels, landscape as cameras and encoders count it (width ≥ height). */
 data class VideoSize(val width: Int, val height: Int) {
@@ -94,8 +93,4 @@ object VideoFormats {
 
     /** "20 Mbit/s". */
     fun bitrateLabel(mbps: Int): String = "$mbps Mbit/s"
-
-    /** Megabytes a minute a video of [videoMbps] with sound of [audioKbps] takes (and its WAV, [wavBytesPerSecond]). */
-    fun megabytesPerMinute(videoMbps: Int, audioKbps: Int, wavBytesPerSecond: Long): Int =
-        ((videoMbps * 1_000_000L / 8 + audioKbps * 1000L / 8 + wavBytesPerSecond) * 60 / 1_000_000.0).roundToInt()
 }

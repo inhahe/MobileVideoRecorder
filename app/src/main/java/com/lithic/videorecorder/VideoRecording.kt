@@ -64,9 +64,6 @@ class VideoRecording(
 
     val clips: ClipRecord get() = audio.clips
 
-    /** Microseconds of picture recorded so far. */
-    val recordedUs: Long get() = muxer.videoEndUs
-
     /** Whether the picture has started (its first frame is in). */
     val pictureStarted: Boolean get() = muxer.hasVideo
 

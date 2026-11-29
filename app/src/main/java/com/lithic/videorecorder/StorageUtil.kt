@@ -14,21 +14,6 @@ object StorageUtil {
         0L
     }
 
-    /**
-     * How many seconds of audio fit in the free space of [dir] for the given [spec].
-     * Returns [Long.MAX_VALUE]-ish large value clamped for display sanity.
-     */
-    fun availableSeconds(dir: File, spec: AudioFormatSpec): Long {
-        val bps = spec.bytesPerSecond().coerceAtLeast(1L)
-        return freeBytes(dir) / bps
-    }
-
-    /** Human string like "12.4 hours" or "37 min" describing recordable time in [dir] for [spec]. */
-    fun availableTimeText(dir: File, spec: AudioFormatSpec): String {
-        val seconds = availableSeconds(dir, spec)
-        return formatDuration(seconds)
-    }
-
     fun formatDuration(totalSeconds: Long): String {
         val hours = totalSeconds / 3600.0
         return when {
