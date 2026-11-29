@@ -13,11 +13,12 @@ import java.nio.ByteBuffer
  * The MP4 a recording writes: the picture and the sound, from two threads (the video encoder's
  * and the capture thread). Every call is synchronized; what goes where, and when, is [MuxCore]'s.
  *
- * Times: the picture's first frame is time 0; video samples are written at their timestamp minus
- * that frame's. [videoStartNanos] is when that frame was captured on `CLOCK_MONOTONIC`, the clock
- * the sound is timed on, whichever clock the camera stamped it on ([AvTiming.frameClockOffset]).
- * Sound samples come already counted from it ([AudioCapture] lays the sound against
- * [videoStartNanos]).
+ * Times: the picture's first frame is time 0. [videoStartNanos] is when that frame was captured
+ * on `CLOCK_MONOTONIC`, the clock the sound is timed on, whichever clock the camera stamped it on
+ * ([AvTiming.frameClockOffset]). Sound samples come already counted from it ([AudioCapture] lays
+ * the sound against [videoStartNanos]). Video samples go where the sound captured at the same
+ * moment is ([soundClock]); until the sound is laid down, and in a take without one, at their
+ * timestamp minus the first frame's.
  *
  * A take longer than one file can hold here ([fileSizeLimit]) goes on in `<name>_part2.mp4`,
  * `_part3`, ..., from a keyframe: [files] lists them.
@@ -56,8 +57,12 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
     var pictureTimedExactly = true
         private set
 
-    /** The first video frame's own timestamp, in microseconds: the file's time 0. */
-    private var firstFrameUs = 0L
+    /** What to subtract from a frame's timestamp, in nanoseconds, to put it on `CLOCK_MONOTONIC`. */
+    private var frameOffsetNanos = 0L
+
+    /** The sound's timeline, which the picture is placed on; set by [AudioCapture]. */
+    @Volatile
+    var soundClock: SoundClock? = null
 
     /** The last video sample's time in the file, in microseconds: the video's length, about. */
     @Volatile
@@ -83,15 +88,17 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
     /** Writes an encoded video sample whose `presentationTimeUs` is its camera timestamp. */
     fun writeVideo(buffer: ByteBuffer, info: MediaCodec.BufferInfo) = synchronized(lock) {
         if (!isSample(info)) return
+        val frameNanos = info.presentationTimeUs * 1000L
         if (videoStartNanos < 0) {
-            val frameNanos = info.presentationTimeUs * 1000L
             val monotonicNow = System.nanoTime()
             val offset = AvTiming.frameClockOffset(frameNanos, monotonicNow, SystemClock.elapsedRealtimeNanos())
             pictureTimedExactly = offset != null
-            firstFrameUs = info.presentationTimeUs
-            videoStartNanos = if (offset != null) frameNanos - offset else monotonicNow
+            // A frame on no known clock is taken as captured now.
+            frameOffsetNanos = offset ?: (frameNanos - monotonicNow)
+            videoStartNanos = frameNanos - frameOffsetNanos
         }
-        val ptsUs = info.presentationTimeUs - firstFrameUs
+        val capturedNanos = frameNanos - frameOffsetNanos
+        val ptsUs = maxOf(0L, soundClock?.fileUsAt(capturedNanos) ?: ((capturedNanos - videoStartNanos) / 1000L))
         videoEndUs = maxOf(videoEndUs, ptsUs)
         core.writeVideo(sample(buffer, info), ptsUs, info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0)
     }

@@ -12,6 +12,7 @@ import android.media.MediaFormat
 import android.os.SystemClock
 import java.io.File
 import kotlin.concurrent.thread
+import kotlin.math.abs
 import kotlin.math.min
 
 /**
@@ -25,7 +26,10 @@ import kotlin.math.min
  * exists ([AvMuxer.videoStartNanos], on the same clock); then whatever came before that frame is
  * dropped, or silence put first if the sound started after it, so that the file's time 0 is the
  * same moment in both. From there it is encoded to AAC into the MP4, and, if [wavFile] is given,
- * written to that WAV as well, from the same moment to the same end.
+ * written to that WAV as well, from the same moment to the same end. Through the take a
+ * timestamp is read after every buffer ([SoundClock]): sound the input loses on the way is
+ * filled with silence, and the picture is placed on the sound's own timeline, so a microphone
+ * whose clock runs a little fast or slow stays in step.
  *
  * @param spec the sound's format: AAC at a rate the device's encoder really does.
  * @param initialInput the input to record from, null for Android's choice ("Automatic").
@@ -98,7 +102,9 @@ class AudioCapture(
         if (minBuffer == AudioRecord.ERROR || minBuffer == AudioRecord.ERROR_BAD_VALUE) {
             throw IllegalStateException("Sample rate ${spec.sampleRate} not supported for capture")
         }
-        val bufferSize = minBuffer * 2
+        // A second of buffer at least: capture must outlast a stall of the thread that reads it
+        // (it also encodes and writes the WAV), or the sound it loses comes out as a gap.
+        val bufferSize = maxOf(minBuffer * 2, spec.sampleRate * frameBytes)
         val ar = AudioRecord(audioSource, spec.sampleRate, channelMask, AndroidAudioFormat.ENCODING_PCM_16BIT, bufferSize)
         if (ar.state != AudioRecord.STATE_INITIALIZED) {
             ar.release()
@@ -118,6 +124,7 @@ class AudioCapture(
         recording = true
         ar.startRecording()
         val aligner = Aligner(ar).also { this.aligner = it }
+        muxer.soundClock = aligner.clock
         val loop = CaptureLoop(
             buffer = ByteArray(CaptureLoop.readBytes(spec.sampleRate, spec.channels, bufferSize)),
             read = { ar.read(it, 0, it.size) },
@@ -187,12 +194,14 @@ class AudioCapture(
     }
 
     /**
-     * Lays the captured sound against the picture: anchors the [AudioClock], holds the sound until
-     * the picture's first frame is known, then drops what came before it (or pads silence) and
-     * passes everything on. Used only on the capture thread.
+     * Lays the captured sound against the picture: times it ([SoundClock], from a capture
+     * timestamp read after every buffer), holds it until the picture's first frame is known, then
+     * drops what came before that frame (or pads silence) and passes everything on, filling with
+     * silence the sound the input loses on the way (or dropping what it delivers too much). Used
+     * only on the capture thread.
      */
     private inner class Aligner(private val ar: AudioRecord) {
-        private val clock = AudioClock(spec.sampleRate)
+        val clock = SoundClock(spec.sampleRate)
         private val stamp = AudioTimestamp()
         private val held = ArrayDeque<Chunk>()
         private var heldBytes = 0L
@@ -210,8 +219,9 @@ class AudioCapture(
         fun deliver(buffer: ByteArray, read: Int) {
             val startFrame = framesRead
             framesRead += read / frameBytes
-            if (!clock.anchored) anchor()
+            val correction = readTimestamp()
             if (aligned) {
+                correct(correction)
                 feed(buffer, 0, read)
                 return
             }
@@ -224,37 +234,52 @@ class AudioCapture(
         }
 
         /**
-         * One capture timestamp anchors the clock. A device that gives none within a second gets
-         * an estimate instead: the buffer just read ended about now.
+         * Gives the clock a capture timestamp, if the device has one; returns the frames the clock
+         * asks to put in (or, negative, leave out) for a gap. A device that gives none within a
+         * second is timed by an estimate instead: the buffer just read ended about now.
          */
-        private fun anchor() {
+        private fun readTimestamp(): Long {
             val ok = try {
                 ar.getTimestamp(stamp, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS && stamp.nanoTime > 0
             } catch (_: Throwable) {
                 false
             }
             if (ok) {
-                clock.anchor(stamp.framePosition, stamp.nanoTime)
-            } else if (framesRead >= spec.sampleRate) {
-                clock.anchor(framesRead, System.nanoTime())
+                timedExactly = true
+                return clock.observe(stamp.framePosition, stamp.nanoTime)
+            }
+            if (!clock.anchored && framesRead >= spec.sampleRate) {
+                clock.observe(framesRead, System.nanoTime())
                 timedExactly = false
             }
+            return 0
         }
 
         private fun align(videoStartNanos: Long) {
             val first = held.first()
-            val a = AvTiming.alignStart(clock.timeOf(first.startFrame), videoStartNanos, spec.sampleRate)
+            // Positive: frames captured before the picture's first frame, to leave out; negative:
+            // the sound started after it, by that many frames of silence.
+            val offset = clock.start(videoStartNanos) - first.startFrame
             // The sound starts before the picture and is held at most MAX_HOLD_SECONDS, so the two
             // can be no further apart than that. More means their clocks don't match: say so,
             // rather than fill the track with hours of silence.
-            val apart = maxOf(a.padFrames, a.dropFrames) / spec.sampleRate
+            val apart = abs(offset) / spec.sampleRate
             check(apart <= MAX_HOLD_SECONDS) { "The sound's and the picture's clocks are $apart s apart" }
-            if (a.padFrames > 0) feedSilence(a.padFrames)
-            dropBytes = a.dropFrames * frameBytes
+            if (offset < 0) feedSilence(-offset) else dropBytes = offset * frameBytes
             aligned = true
             for (chunk in held) feed(chunk.data, 0, chunk.data.size)
             held.clear()
             heldBytes = 0
+        }
+
+        /** Puts [frames] of silence in (positive) or leaves that many delivered frames out (negative). */
+        private fun correct(frames: Long) {
+            if (frames == 0L) return
+            // A gap longer than the hold isn't sound lost on the way: the timing has gone wrong.
+            check(abs(frames) / spec.sampleRate <= MAX_HOLD_SECONDS) {
+                "The sound's timing jumped by ${abs(frames) / spec.sampleRate} s"
+            }
+            if (frames > 0) feedSilence(frames) else dropBytes += -frames * frameBytes
         }
 
         private fun feedSilence(frames: Long) {

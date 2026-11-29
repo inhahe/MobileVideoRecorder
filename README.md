@@ -52,9 +52,12 @@ videos came out silent while Voice Recorder recorded the same mic fine.
 
 The picture and the sound are put together by time, not by when each started: both are timed on
 the phone's system clock (the camera's own frame timestamps, and `AudioRecord`'s capture
-timestamps), and the sound is cut or padded to start exactly at the video's first frame. A phone
-that gives no capture timestamps for the sound gets an estimate instead, good to some tens of
-milliseconds, and the message after the video says so.
+timestamps), and the sound is cut or padded to start exactly at the video's first frame. They
+stay together through the whole take: sound the input drops on the way (switching inputs, say)
+is replaced by the same length of silence, and a USB microphone whose clock runs a little fast or
+slow doesn't drift away from the picture over a long take. A phone that gives no capture
+timestamps for the sound gets an estimate instead, good to some tens of milliseconds, and the
+message after the video says so.
 
 ## Requirements
 

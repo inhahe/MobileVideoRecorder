@@ -24,7 +24,8 @@ recorder's own capture code, and puts the two into one MP4 itself.
 | `AudioCapture.kt` | The voice recorder's capture (`AudioRecord`, `CaptureLoop`, `Gain`, `ClipRecord`, the meter) plus the alignment (`Aligner`) and the AAC encoder into the muxer (`AacTrack`), and the optional WAV (`WavPcmEncoder`). |
 | `AvMuxer.kt` | The MP4, shared by two threads: synchronized; sets time 0 at the first video frame and finds that frame's clock; `MediaMuxer` behind `Mp4Part`. Finishing writes the MP4's index (without it nothing plays). |
 | `MuxCore.kt` | Pure: what goes into the file when. The file starts once the picture's format and first frame and the sound's first *sample* are in (or the sound has ended without one): `MediaMuxer` takes no track after starting, and before Android 11 a track with no samples makes it refuse to finish the file. Sound is written behind the picture (a sample waits until the picture reaches its time), so at the end the sound past the last frame is left out. Picture held more than 10 s for a sound that never comes goes on without it. A file nearing its size limit ends at the next keyframe, and the take goes on in a new file from there (see *Files*). |
-| `AvTiming.kt` | Pure: `AudioClock` (a frame's capture time from one anchor), `alignStart` (frames to drop or silence to pad), `orientationHint`. |
+| `AvTiming.kt` | Pure: `frameClockOffset` (which clock a camera frame is on), `orientationHint`. |
+| `SoundClock.kt` | Pure: the sound's capture times through the take, fitted from `getTimestamp` readings; finds sound lost on the way, and places the picture on the sound's timeline (see *Sync*). |
 | `VideoFormats.kt` | Pure: `VideoSize`, the sizes/fps/bitrates offered, the default bitrate, the preview's size. |
 | Copied from the voice recorder | `Gain`, `Clipping`, `CaptureSource`, `InputDevices`, `SampleRateSupport`, `AudioFormatSpec`, `CaptureLoop`, `SpectrumAnalyzer`, `SpectrumView`, `BarMotion`, `Fft`, `PcmEncoder` (WAV only), `StorageUtil`, `DirectoryPickerDialog`, `Insets`, `Views`, `PermissionUtil` (adapted: camera + mic). |
 
@@ -48,19 +49,30 @@ captured sound frame's time in `TIMEBASE_MONOTONIC`.
 - The sound starts first (`AudioRecord` running before the camera draws into the encoder), and is
   held, at most 10 s of it, until the first video frame reaches the muxer, which sets
   `videoStartNanos`.
-- One `getTimestamp` reading anchors an `AudioClock`; every frame's time follows from the sample
-  rate (per-buffer readings jitter, which encoded would be clicks). A device that gives none within
-  a second of capture is anchored by an estimate (the buffer just read ended about now), and the
-  report says the timing was estimated.
-- `alignStart` then drops the held frames captured before `videoStartNanos`, or puts silence first
-  if the sound started after it, so file time 0 is the same moment in both; the AAC track's times
-  count frames from there, and the WAV starts at the same frame.
+- A `getTimestamp` reading is taken after every buffer read and given to the `SoundClock`, which
+  fits a line through them, capture time against frame position (single readings jitter by a
+  fraction of a millisecond, which per buffer would be clicks). A device that gives none within a
+  second of capture is timed by an estimate (the buffer just read ended about now), and the report
+  says the timing was estimated, unless real readings come later and correct it.
+- At the first video frame, the clock says which frame was captured then: the held frames before
+  it are dropped, or silence goes first if the sound started after it, so file time 0 is the same
+  moment in both; the AAC track's times count frames from there, and the WAV starts at the same
+  frame.
 - The end: the camera stops drawing first, and the sound runs on until the encoder has finished,
   a second or more. `MuxCore` leaves out the AAC samples past the picture's last frame (plus one
   frame's length), and the WAV is cut at the same time, so both files end with the picture.
-- Drift: from then on the sound is timed by its own sample count, the picture by the camera's
-  clock; the two crystals may differ by tens of parts per million, a few tens of milliseconds over
-  a quarter of an hour.
+- Lost sound: when a stretch never arrives (the input re-routed, the buffer overran), the frames
+  after it were captured later than the line says. Readings are judged half a second at a time by
+  their median; one window 10 ms or more off the line, and the next agreeing with it to 4 ms,
+  make a gap, and the track gets that much silence (or, the other way, loses that many frames),
+  so the sound after it is in step again. A gap longer than the hold fails capture: the timing
+  has gone wrong. The `AudioRecord` buffer holds a second, so the capture thread (which also
+  encodes and writes the WAV) can stall that long without losing anything.
+- Drift: the line's slope is the sound's real rate against the system clock, and a USB
+  microphone's own clock may run tens of parts per million off: tens of milliseconds over half an
+  hour. The sound isn't resampled for it; instead each video frame goes where the sound captured
+  at the same moment is (`SoundClock.fileUsAt`), so the picture's times stretch by those parts per
+  million, which no one can see, and the two stay together for the whole take.
 
 ## Picture
 

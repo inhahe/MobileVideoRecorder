@@ -1,0 +1,153 @@
+package com.lithic.videorecorder
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+import kotlin.math.roundToLong
+import kotlin.random.Random
+
+class SoundClockTest {
+
+    private val rate = 48_000
+    private val t0 = 7_000_000_000_000L // some hours into the phone's uptime
+    private val second = 1_000_000_000L
+
+    @Test
+    fun countsFramesFromTheFirstReading() {
+        val clock = SoundClock(rate)
+        assertFalse(clock.anchored)
+        clock.observe(delivered = 4_800, nanos = t0)
+        assertTrue(clock.anchored)
+        assertEquals(t0, clock.timeOfDelivered(4_800))
+        assertEquals(t0 - 100_000_000L, clock.timeOfDelivered(0)) // 4800 frames = 0.1 s earlier
+        assertEquals(t0 + second, clock.timeOfDelivered(52_800))
+    }
+
+    @Test
+    fun keepsAnHourInRange() {
+        val clock = SoundClock(96_000)
+        clock.observe(0, t0)
+        assertEquals(t0 + 3_600 * second, clock.timeOfDelivered(96_000L * 3_600))
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun refusesUseBeforeAReading() {
+        SoundClock(rate).timeOfDelivered(0)
+    }
+
+    @Test
+    fun startMakesThePicturesFirstFrameTimeZero() {
+        val clock = SoundClock(rate)
+        clock.observe(0, t0)
+        assertNull(clock.fileUsAt(t0))
+        // The picture starts 0.25 s into the sound: the frame captured then is frame 12 000.
+        assertEquals(12_000L, clock.start(t0 + 250_000_000L))
+        assertEquals(0L, clock.fileUsAt(t0 + 250_000_000L))
+        assertEquals(1_000_000L, clock.fileUsAt(t0 + 1_250_000_000L))
+    }
+
+    @Test
+    fun theStartMayComeBeforeTheFirstFrame() {
+        val clock = SoundClock(rate)
+        clock.observe(0, t0)
+        assertEquals(-4_800L, clock.start(t0 - 100_000_000L)) // 0.1 s of silence to put first
+    }
+
+    /**
+     * Feeds [clock] a reading every 20 ms of real time from [fromS] to [toS] seconds, for a sound
+     * running [ppm] parts per million fast, with [jitterNs] of noise on each reading's time, and
+     * [lostFrames] frames missing from what was delivered after [lossAtS]. Returns what the
+     * readings asked to correct, as (seconds, frames).
+     */
+    private fun feed(
+        clock: SoundClock,
+        fromS: Double,
+        toS: Double,
+        ppm: Double = 0.0,
+        jitterNs: Long = 0,
+        lossAtS: Double = Double.MAX_VALUE,
+        lostFrames: Long = 0,
+        random: Random = Random(1),
+    ): List<Pair<Double, Long>> {
+        val corrections = ArrayList<Pair<Double, Long>>()
+        var s = fromS
+        while (s < toS) {
+            val captured = (s * rate * (1 + ppm / 1e6)).roundToLong()
+            val delivered = if (s >= lossAtS) captured - lostFrames else captured
+            val noise = if (jitterNs > 0) random.nextLong(-jitterNs, jitterNs + 1) else 0L
+            val c = clock.observe(delivered, t0 + (s * second).roundToLong() + noise)
+            if (c != 0L) corrections.add(s to c)
+            s += 0.02
+        }
+        return corrections
+    }
+
+    @Test
+    fun thePictureFollowsASoundClockThatRunsFast() {
+        // A USB mic whose clock runs 100 ppm fast: in 10 minutes it delivers 60 ms more sound.
+        val clock = SoundClock(rate)
+        clock.observe(0, t0)
+        clock.start(t0)
+        assertTrue(feed(clock, 0.02, 600.0, ppm = 100.0).isEmpty())
+        val fileUs = clock.fileUsAt(t0 + 600 * second)!!
+        // A frame captured 600 s in goes where the sound captured then is: 600.06 s of sound in.
+        assertTrue("at $fileUs", abs(fileUs - 600_060_000L) < 500)
+    }
+
+    @Test
+    fun jitteryReadingsMakeNoGaps() {
+        val clock = SoundClock(rate)
+        clock.observe(0, t0)
+        clock.start(t0)
+        assertTrue(feed(clock, 0.02, 120.0, jitterNs = 2_000_000L).isEmpty())
+        val fileUs = clock.fileUsAt(t0 + 120 * second)!!
+        assertTrue("at $fileUs", abs(fileUs - 120_000_000L) < 300)
+    }
+
+    @Test
+    fun lostSoundIsFoundAndFilledWithSilence() {
+        // 150 ms of sound never arrived, 10 s in.
+        val clock = SoundClock(rate)
+        clock.observe(0, t0)
+        clock.start(t0)
+        val corrections = feed(clock, 0.02, 30.0, jitterNs = 300_000L, lossAtS = 10.0, lostFrames = 7_200)
+        assertEquals(1, corrections.size)
+        val (atS, frames) = corrections.single()
+        assertTrue("found at $atS s", atS in 10.0..11.5)
+        assertTrue("$frames frames", abs(frames - 7_200) <= 48) // within a millisecond
+        // And the sound after it is timed as captured: delivered frame d is capture frame d + gap.
+        val delivered = 20L * rate - 7_200
+        assertTrue(abs(clock.timeOfDelivered(delivered) - (t0 + 20 * second)) < 1_000_000L)
+    }
+
+    @Test
+    fun soundTimedLateIsCut() {
+        // The first reading (an estimate, say) put the sound 30 ms later than it was captured.
+        val clock = SoundClock(rate)
+        clock.observe(0, t0 + 30_000_000L)
+        clock.start(t0 + 30_000_000L)
+        val corrections = feed(clock, 0.02, 5.0)
+        assertEquals(1, corrections.size)
+        assertTrue("${corrections.single().second} frames", abs(corrections.single().second + 1_440) <= 48)
+    }
+
+    @Test
+    fun aStrayFirstReadingIsReplacedBeforeTheStart() {
+        val clock = SoundClock(rate)
+        clock.observe(0, t0 + 40_000_000L) // 40 ms off
+        assertTrue(feed(clock, 0.02, 1.5).isEmpty())
+        assertTrue(abs(clock.timeOfDelivered(0) - t0) < 1_000_000L)
+    }
+
+    @Test
+    fun aSmallStepIsAbsorbedNotPadded() {
+        // 4 ms lost: under the 10 ms it takes to make a gap; the line takes it in instead.
+        val clock = SoundClock(rate)
+        clock.observe(0, t0)
+        clock.start(t0)
+        assertTrue(feed(clock, 0.02, 20.0, lossAtS = 5.0, lostFrames = 192).isEmpty())
+    }
+}
