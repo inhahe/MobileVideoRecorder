@@ -1,0 +1,135 @@
+package com.lithic.videorecorder
+
+import android.media.AudioDeviceInfo
+import java.io.File
+
+/**
+ * One video being recorded: the camera drawing into the [VideoEncoder], the [AudioCapture] taking
+ * the sound, both into one [AvMuxer].
+ *
+ * The sound starts first, so that the picture's first frame is never earlier than the earliest
+ * sound held: what came before that frame is dropped, and the file starts with both together.
+ *
+ * @param file the MP4 to write.
+ * @param wavFile where to keep the sound as WAV too, or null.
+ * @param orientationHint how far players should turn the picture (`AvTiming.orientationHint`).
+ */
+class VideoRecording(
+    private val camera: CameraController,
+    val format: PictureFormat,
+    val audioSpec: AudioFormatSpec,
+    val file: File,
+    val wavFile: File?,
+    analyzer: SpectrumAnalyzer?,
+    gainDb: Int,
+    input: AudioDeviceInfo?,
+    audioSource: Int,
+    orientationHint: Int,
+) {
+    private val muxer = AvMuxer(file, orientationHint)
+    private var video: VideoEncoder? = null
+    private val audio = AudioCapture(
+        audioSpec, muxer, wavFile, analyzer, gainDb, input, audioSource,
+        bootTime = format.camera.realtimeTimestamps,
+    )
+
+    /** What a finished recording came to. */
+    class Report(
+        /** The video, or null if nothing was recorded (it is then deleted). */
+        val file: File?,
+        /** The WAV copy of the sound, or null. */
+        val wavFile: File?,
+        val durationUs: Long,
+        val clips: ClipRecord,
+        /** What ended the recording early or spoiled part of it, if anything did. */
+        val error: Throwable?,
+        /** False when the sound was placed by an estimate, not the device's own timestamps. */
+        val timedExactly: Boolean,
+    )
+
+    var gainDb: Int
+        get() = audio.gainDb
+        set(value) { audio.gainDb = value }
+
+    var preferredInput: AudioDeviceInfo?
+        get() = audio.preferredInput
+        set(value) { audio.preferredInput = value }
+
+    val routedInputLabel: String? get() = audio.routedInputLabel
+
+    val clips: ClipRecord get() = audio.clips
+
+    /** Microseconds of picture recorded so far. */
+    val recordedUs: Long get() = muxer.videoEndUs
+
+    /** Whether the picture has started (its first frame is in). */
+    val pictureStarted: Boolean get() = muxer.hasVideo
+
+    /**
+     * Called (on a background thread) when the sound or the picture stops by itself with an error:
+     * the owner should then [stop], which keeps what was recorded.
+     */
+    var onFailed: ((Throwable?) -> Unit)? = null
+
+    /**
+     * Starts the sound, the encoder and the camera's drawing into it. Throws if the sound or the
+     * encoder can't start (nothing is kept then); [onCameraFailed] runs (on the camera's thread)
+     * if the camera can't record.
+     */
+    fun start(onCameraFailed: (String) -> Unit) {
+        audio.onCaptureFailed = { onFailed?.invoke(null) }
+        val encoder = try {
+            audio.start()
+            VideoEncoder(format.size, format.fps, format.bitrateMbps, muxer).also { v ->
+                video = v
+                v.onFailed = { onFailed?.invoke(v.failure) }
+                v.start()
+            }
+        } catch (t: Throwable) {
+            discard()
+            throw t
+        }
+        camera.startRecording(encoder.inputSurface, onStarted = {}, onFailed = onCameraFailed)
+    }
+
+    /**
+     * Stops the camera's drawing into the encoder, then the encoder and the sound, and finishes the
+     * file. Blocks for up to a few seconds: call it off the main thread. Keeps what was recorded
+     * even after an error; a file with no picture in it is deleted, with its WAV.
+     */
+    fun stop(): Report {
+        val errors = ArrayList<Throwable>()
+        camera.stopRecording()
+        try { video?.finish() } catch (t: Throwable) { errors.add(t) }
+        try { audio.stop() } catch (t: Throwable) { errors.add(t) }
+        val kept = try {
+            muxer.finish()
+        } catch (t: Throwable) {
+            // A file whose index couldn't be written can still be repaired; a deleted one can't.
+            // Only a take with no picture in it at all goes.
+            errors.add(t)
+            muxer.hasVideo
+        }
+        if (!kept) {
+            file.delete()
+            wavFile?.delete()
+        }
+        return Report(
+            file = file.takeIf { kept },
+            wavFile = wavFile?.takeIf { kept && it.exists() },
+            durationUs = muxer.videoEndUs,
+            clips = audio.clips,
+            error = errors.firstOrNull(),
+            timedExactly = audio.timedExactly,
+        )
+    }
+
+    /** After a failed start: ends everything and deletes the files. */
+    private fun discard() {
+        try { video?.finish() } catch (_: Throwable) {}
+        try { audio.stop() } catch (_: Throwable) {}
+        try { muxer.finish() } catch (_: Throwable) {}
+        file.delete()
+        wavFile?.delete()
+    }
+}

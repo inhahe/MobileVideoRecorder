@@ -1,0 +1,211 @@
+package com.lithic.videorecorder
+
+import android.graphics.Typeface
+import android.hardware.camera2.CameraCharacteristics
+import android.os.Bundle
+import android.util.TypedValue
+import android.view.MenuItem
+import android.view.View
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+
+/**
+ * The defaults: picture (camera, size, frame rate, bitrate, stabilization), sound (as the voice
+ * recorder records it: sample rate, channels, bitrate, processing, a WAV copy) and files (folder,
+ * names). Each row shows its value and opens a choice; the choices offered are what this phone's
+ * camera and encoders can actually do.
+ */
+class SettingsActivity : AppCompatActivity() {
+
+    private lateinit var settings: Settings
+    private lateinit var list: LinearLayout
+    private val refreshers = ArrayList<() -> Unit>()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        settings = Settings(this)
+        supportActionBar?.setDisplayHomeAsUpEnabled(true)
+        title = getString(R.string.settings_title)
+        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply { addView(list) }
+        setContentView(scroll)
+        scroll.padBelowActionBar()
+        colourStatusBar()
+        build()
+
+        supportFragmentManager.setFragmentResultListener(DirectoryPickerDialog.REQUEST_KEY, this) { _, result ->
+            settings.saveDirectory = DirectoryPickerDialog.pathOf(result)
+            refresh()
+        }
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == android.R.id.home) {
+            finish()
+            return true
+        }
+        return super.onOptionsItemSelected(item)
+    }
+
+    private fun refresh() = refreshers.forEach { it() }
+
+    private fun camera(): CameraInfo? = CameraCatalog.forFacing(this, settings.lensFacing)
+
+    private fun build() {
+        section(R.string.section_picture)
+        row(R.string.setting_camera, {
+            getString(if (settings.lensFacing == CameraCharacteristics.LENS_FACING_FRONT) R.string.camera_front else R.string.camera_back)
+        }) {
+            val facings = listOf(CameraCharacteristics.LENS_FACING_BACK, CameraCharacteristics.LENS_FACING_FRONT)
+                .filter { f -> CameraCatalog.cameras(this).any { it.facing == f } }
+            choose(R.string.setting_camera, facings.map {
+                getString(if (it == CameraCharacteristics.LENS_FACING_FRONT) R.string.camera_front else R.string.camera_back)
+            }, facings.indexOf(settings.lensFacing)) { settings.lensFacing = facings[it] }
+        }
+        row(R.string.setting_size, { camera()?.snapSize(settings.videoSize)?.label.orEmpty() }) {
+            val cam = camera() ?: return@row
+            val sizes = cam.videoSizes
+            choose(R.string.setting_size, sizes.map { it.label }, sizes.indexOf(cam.snapSize(settings.videoSize))) {
+                settings.videoSize = sizes[it]
+            }
+        }
+        row(R.string.setting_fps, {
+            camera()?.let { cam -> VideoFormats.fpsLabel(cam.snapFps(cam.snapSize(settings.videoSize), settings.fps)) }.orEmpty()
+        }) {
+            val cam = camera() ?: return@row
+            val size = cam.snapSize(settings.videoSize)
+            val choices = cam.fpsChoices(size)
+            choose(R.string.setting_fps, choices.map { VideoFormats.fpsLabel(it) }, choices.indexOf(cam.snapFps(size, settings.fps))) {
+                settings.fps = choices[it]
+            }
+        }
+        row(R.string.setting_video_bitrate, { videoBitrateLabel() }) {
+            val cam = camera() ?: return@row
+            val size = cam.snapSize(settings.videoSize)
+            val fps = cam.snapFps(size, settings.fps)
+            val default = getString(R.string.bitrate_default, VideoFormats.bitrateLabel(VideoFormats.defaultBitrateMbps(size, fps)))
+            val values = listOf(0) + VideoFormats.BITRATES_MBPS
+            val labels = listOf(default) + VideoFormats.BITRATES_MBPS.map { VideoFormats.bitrateLabel(it) }
+            choose(R.string.setting_video_bitrate, labels, values.indexOf(settings.videoBitrateMbps)) {
+                settings.videoBitrateMbps = values[it]
+            }
+        }
+        row(R.string.setting_stabilization, {
+            if (camera()?.stabilizationAvailable != true) getString(R.string.stabilization_unavailable)
+            else getString(if (settings.stabilization) R.string.on else R.string.off)
+        }) {
+            if (camera()?.stabilizationAvailable == true) {
+                settings.stabilization = !settings.stabilization
+                refresh()
+            }
+        }
+
+        section(R.string.section_sound)
+        row(R.string.setting_rate, { AudioFormatSpec.hzLabel(settings.audioSpec().sampleRate) }) {
+            val spec = settings.audioSpec()
+            val rates = SampleRateSupport.supported(AudioFormat.M4A, spec.channels)
+            choose(R.string.setting_rate, rates.map { AudioFormatSpec.hzLabel(it) }, rates.indexOf(spec.sampleRate)) {
+                settings.sampleRate = rates[it]
+            }
+        }
+        row(R.string.setting_channels, { getString(if (settings.channels >= 2) R.string.stereo else R.string.mono) }) {
+            choose(R.string.setting_channels, listOf(getString(R.string.mono), getString(R.string.stereo)), settings.channels - 1) {
+                settings.channels = it + 1
+            }
+        }
+        row(R.string.setting_audio_bitrate, { "${settings.audioBitrateKbps} kbit/s" }) {
+            val values = Settings.AUDIO_BITRATES_KBPS
+            choose(R.string.setting_audio_bitrate, values.map { "$it kbit/s" }, values.indexOf(settings.audioBitrateKbps)) {
+                settings.audioBitrateKbps = values[it]
+            }
+        }
+        row(R.string.setting_processing, { processingLabel(settings.captureSource) }) {
+            val sources = CaptureSource.entries
+            choose(R.string.setting_processing, sources.map { processingLabel(it) }, sources.indexOf(settings.captureSource)) {
+                settings.captureSource = sources[it]
+            }
+        }
+        row(R.string.setting_wav, { getString(if (settings.saveWav) R.string.on else R.string.off) }) {
+            settings.saveWav = !settings.saveWav
+            refresh()
+        }
+
+        section(R.string.section_files)
+        row(R.string.setting_folder, { settings.saveDirectoryFile().absolutePath }) {
+            DirectoryPickerDialog.new(settings.saveDirectoryFile().absolutePath).show(supportFragmentManager, "dir_picker")
+        }
+        row(R.string.setting_reuse_name, { getString(if (settings.reuseLastFilename) R.string.on else R.string.off) }) {
+            settings.reuseLastFilename = !settings.reuseLastFilename
+            refresh()
+        }
+        row(R.string.setting_clear_names, { settings.recentBaseNames.joinToString(", ").ifEmpty { "—" } }) {
+            settings.clearRecentBaseNames()
+            Toast.makeText(this, R.string.names_cleared, Toast.LENGTH_SHORT).show()
+            refresh()
+        }
+    }
+
+    private fun videoBitrateLabel(): String {
+        val cam = camera() ?: return ""
+        val size = cam.snapSize(settings.videoSize)
+        val fps = cam.snapFps(size, settings.fps)
+        return if (settings.videoBitrateMbps > 0) VideoFormats.bitrateLabel(settings.videoBitrateMbps)
+        else getString(R.string.bitrate_default, VideoFormats.bitrateLabel(VideoFormats.defaultBitrateMbps(size, fps)))
+    }
+
+    private fun processingLabel(source: CaptureSource): String = when {
+        source == CaptureSource.PROCESSED -> getString(R.string.processing_processed)
+        CaptureSource.unprocessedSupported(this) -> getString(R.string.processing_raw)
+        else -> getString(R.string.processing_raw_fallback)
+    }
+
+    private fun choose(title: Int, labels: List<String>, checked: Int, onChosen: (Int) -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setSingleChoiceItems(labels.toTypedArray(), checked) { dialog, which ->
+                onChosen(which)
+                dialog.dismiss()
+                refresh()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun dp(value: Int): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
+
+    private fun section(title: Int) {
+        list.addView(TextView(this).apply {
+            setText(title)
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(getColor(R.color.primary))
+            setPadding(dp(16), dp(20), dp(16), dp(6))
+        })
+    }
+
+    private fun row(title: Int, value: () -> String, onClick: () -> Unit) {
+        val valueView = TextView(this).apply { alpha = 0.7f }
+        val rowView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            val outValue = TypedValue()
+            context.theme.resolveAttribute(android.R.attr.selectableItemBackground, outValue, true)
+            setBackgroundResource(outValue.resourceId)
+            isClickable = true
+            setOnClickListener { onClick() }
+            addView(TextView(context).apply {
+                setText(title)
+                textSize = 16f
+            })
+            addView(valueView)
+        }
+        list.addView(rowView)
+        val refresher = { valueView.text = value(); valueView.visibility = if (valueView.text.isEmpty()) View.GONE else View.VISIBLE }
+        refreshers.add(refresher)
+        refresher()
+    }
+}

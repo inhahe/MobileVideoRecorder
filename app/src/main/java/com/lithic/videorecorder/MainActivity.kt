@@ -1,0 +1,670 @@
+package com.lithic.videorecorder
+
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraCharacteristics
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.MediaScannerConnection
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.OrientationEventListener
+import android.view.TextureView
+import android.view.View
+import android.view.WindowManager
+import android.widget.ArrayAdapter
+import android.widget.AutoCompleteTextView
+import android.widget.FrameLayout
+import android.widget.SeekBar
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
+import com.google.android.material.snackbar.Snackbar
+import com.lithic.videorecorder.databinding.ActivityMainBinding
+import java.io.File
+import java.util.Locale
+import kotlin.concurrent.thread
+
+/**
+ * The camera screen: the preview, the sound's controls (the voice recorder's: input, sample rate,
+ * gain, clip lights, meter), the next file's name, and Record/Stop.
+ *
+ * Recording happens while this screen is in front: leaving it (Home, another app, the screen
+ * turning off) stops the recording and saves it, since Android takes the camera away anyway.
+ */
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityMainBinding
+    private lateinit var settings: Settings
+    private lateinit var camera: CameraController
+    private val handler = Handler(Looper.getMainLooper())
+    private val analyzer = SpectrumAnalyzer()
+
+    /** The recording in progress, or null. Set and cleared on the main thread. */
+    private var recording: VideoRecording? = null
+    /** True from Stop until the files are finished, which takes a moment off the main thread. */
+    private var stopping = false
+    private var recordingStartedAt = 0L
+
+    private var cameraOpen = false
+    private var format: PictureFormat? = null
+    /** How far the status bar covers the top of the screen (edge-to-edge): the preview starts below it. */
+    private var topInset = 0
+
+    /** How far the phone is turned, in degrees clockwise, or -1 when flat or unknown. */
+    @Volatile private var deviceRotation = -1
+    private lateinit var orientationListener: OrientationEventListener
+
+    private val timerTick = object : Runnable {
+        override fun run() {
+            refreshRecordingState()
+            handler.postDelayed(this, TICK_MS)
+        }
+    }
+
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>?) = onDevicesChanged()
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>?) = onDevicesChanged()
+    }
+
+    private val requestRuntimePerms = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { afterRuntimePermissionResult() }
+
+    private val allFilesAccessLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { refreshUi(); maybeAskForDirectory() }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+        settings = Settings(this)
+        camera = CameraController(this) { message -> runOnUiThread { onCameraError(message) } }
+
+        binding.spectrumView.source = { out -> recording != null && analyzer.takeBandsInto(out) }
+        binding.recordButton.setOnClickListener { onRecordPressed() }
+        binding.settingsButton.setOnClickListener {
+            if (recording == null) startActivity(Intent(this, SettingsActivity::class.java))
+        }
+        binding.flipButton.setOnClickListener { flipCamera() }
+        binding.lockButton.setOnClickListener {
+            camera.setLocked(!camera.locked)
+            handler.postDelayed({ refreshLockButton() }, 150)
+        }
+        binding.inputRow.setOnClickListener { showInputPicker() }
+        binding.soundValue.setOnClickListener { showRatePicker() }
+        binding.nameValue.setOnClickListener { if (recording == null) showNameDialog() }
+        binding.storageNote.setOnClickListener {
+            try {
+                allFilesAccessLauncher.launch(PermissionUtil.allFilesAccessIntent(this))
+            } catch (_: ActivityNotFoundException) {
+                startActivity(PermissionUtil.appDetailsIntent(this))
+            }
+        }
+        binding.preview.setOnClickListener {
+            // The panel covers the lower part of the picture: tap to see all of it while framing.
+            binding.panel.visibility = if (binding.panel.visibility == View.VISIBLE) View.INVISIBLE else View.VISIBLE
+        }
+        binding.preview.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) = openCamera()
+            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
+            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true
+            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+        }
+        binding.screen.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitPreview() }
+        // Edge-to-edge (targetSdk 35): keep the controls clear of the status and navigation bars.
+        val topBarPadding = binding.topBar.paddingTop
+        val panelPadding = binding.panel.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(binding.screen) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            topInset = bars.top
+            binding.topBar.updatePadding(top = topBarPadding + bars.top, left = bars.left, right = bars.right)
+            binding.panel.updatePadding(bottom = panelPadding + bars.bottom)
+            fitPreview()
+            insets
+        }
+        setupGainControl()
+
+        orientationListener = object : OrientationEventListener(this) {
+            override fun onOrientationChanged(orientation: Int) {
+                deviceRotation = if (orientation == ORIENTATION_UNKNOWN) -1 else orientation
+            }
+        }
+
+        supportFragmentManager.setFragmentResultListener(DirectoryPickerDialog.REQUEST_KEY, this) { _, result ->
+            settings.saveDirectory = DirectoryPickerDialog.pathOf(result)
+            settings.firstRunComplete = true
+            refreshUi()
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        audioManager().registerAudioDeviceCallback(deviceCallback, handler)
+        orientationListener.enable()
+        handler.post(timerTick)
+        if (binding.preview.isAvailable) openCamera()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!settings.firstRunComplete || !hasCapturePermissions()) showWelcome()
+        refreshUi()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        handler.removeCallbacks(timerTick)
+        audioManager().unregisterAudioDeviceCallback(deviceCallback)
+        orientationListener.disable()
+        // Android takes the camera from an app out of sight: end the recording now, keeping it.
+        if (recording != null) stopRecording(reason = null) else closeCamera()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        thread(name = "camera-release") { camera.release() }
+    }
+
+    // --- camera -----------------------------------------------------------------
+
+    private fun hasCapturePermissions(): Boolean =
+        PermissionUtil.hasCameraPermission(this) && PermissionUtil.hasMicPermission(this)
+
+    private fun openCamera() {
+        if (cameraOpen || !binding.preview.isAvailable || !hasCapturePermissions()) return
+        val f = PictureFormat.resolve(this, settings)
+        if (f == null) {
+            Toast.makeText(this, R.string.no_camera, Toast.LENGTH_LONG).show()
+            return
+        }
+        format = f
+        cameraOpen = true
+        fitPreview()
+        camera.open(f, binding.preview.surfaceTexture ?: return, settings.stabilization) {
+            runOnUiThread { refreshLockButton() }
+        }
+        refreshUi()
+    }
+
+    private fun closeCamera() {
+        if (!cameraOpen) return
+        cameraOpen = false
+        thread(name = "camera-close") { camera.close() }
+    }
+
+    private fun flipCamera() {
+        if (recording != null) return
+        val other = if (settings.lensFacing == CameraCharacteristics.LENS_FACING_BACK)
+            CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
+        if (!CameraCatalog.hasOther(this, settings.lensFacing)) return
+        settings.lensFacing = other
+        cameraOpen = false
+        openCamera()
+    }
+
+    private fun onCameraError(message: String) {
+        cameraOpen = false
+        if (recording != null) stopRecording(reason = message) else Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
+    /**
+     * Sizes the preview to the video's shape, as wide as the screen allows, from the top. The
+     * camera's frames come sideways (the sensor's orientation); the preview's texture turns them
+     * upright on a portrait screen, so its shape is the video's, turned.
+     */
+    private fun fitPreview() {
+        val f = format ?: return
+        val w = binding.screen.width
+        val h = binding.screen.height - topInset
+        if (w == 0 || h <= 0) return
+        val sideways = f.camera.sensorOrientation % 180 != 0
+        val aspect = if (sideways) f.size.height.toDouble() / f.size.width else f.size.width.toDouble() / f.size.height
+        var pw = w
+        var ph = (w / aspect).toInt()
+        if (ph > h) {
+            ph = h
+            pw = (h * aspect).toInt()
+        }
+        val lp = binding.preview.layoutParams as FrameLayout.LayoutParams
+        if (lp.width != pw || lp.height != ph || lp.topMargin != topInset) {
+            lp.width = pw
+            lp.height = ph
+            lp.topMargin = topInset
+            binding.preview.layoutParams = lp
+        }
+    }
+
+    private fun refreshLockButton() {
+        binding.lockButton.setText(if (camera.locked) R.string.unlock else R.string.lock)
+    }
+
+    // --- input device (as the voice recorder chooses it) -----------------------
+
+    private fun showInputPicker() {
+        val options = InputDevices.options(this)
+        val labels = listOf(getString(R.string.input_automatic)) + options.map { it.label }
+        val keys = listOf(InputDevices.AUTOMATIC) + options.map { it.key }
+        val current = settings.inputDeviceKey
+        val checked = keys.indexOfFirst { it == current }
+            .let { if (it >= 0) it else InputDevices.match(options, current)?.let { m -> keys.indexOf(m.key) } ?: -1 }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.input_picker_title)
+            .setSingleChoiceItems(labels.toTypedArray(), checked) { dialog, which ->
+                applyInput(keys[which])
+                dialog.dismiss()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun applyInput(key: String) {
+        settings.inputDeviceKey = key
+        recording?.let { rec ->
+            when (val resolved = InputDevices.resolve(this, key)) {
+                is InputDevices.Resolved.Device -> rec.preferredInput = resolved.info
+                InputDevices.Resolved.Automatic -> rec.preferredInput = null
+                InputDevices.Resolved.Unavailable -> stopRecording(reason = getString(R.string.input_lost, InputDevices.labelFromKey(key)))
+            }
+        }
+        refreshUi()
+    }
+
+    private fun onDevicesChanged() {
+        val key = settings.inputDeviceKey
+        // The chosen input went while recording: Android would carry on with the phone's own
+        // mic. Stop there and keep what was recorded instead.
+        if (recording != null && !stopping && InputDevices.isUnavailable(InputDevices.options(this), key)) {
+            stopRecording(reason = getString(R.string.input_lost, InputDevices.labelFromKey(key)))
+        }
+        refreshUi()
+    }
+
+    // --- sample rate ------------------------------------------------------------
+
+    private fun showRatePicker() {
+        if (recording != null) return
+        val spec = settings.audioSpec()
+        val rates = SampleRateSupport.supported(AudioFormat.M4A, spec.channels)
+        val native = InputDevices.effective(InputDevices.options(this), settings.inputDeviceKey)?.sampleRates.orEmpty()
+        val labels = rates.map { rate ->
+            val label = AudioFormatSpec.hzLabel(rate)
+            if (rate in native) getString(R.string.rate_native, label) else label
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.rate_picker_title)
+            .setSingleChoiceItems(labels.toTypedArray(), rates.indexOf(spec.sampleRate)) { dialog, which ->
+                settings.sampleRate = rates[which]
+                dialog.dismiss()
+                refreshUi()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    // --- gain -------------------------------------------------------------------
+
+    private fun setupGainControl() {
+        binding.gainSlider.max = Gain.MAX_DB - Gain.MIN_DB
+        binding.gainSlider.progress = settings.gainDb - Gain.MIN_DB
+        binding.gainValue.text = Gain.label(settings.gainDb)
+        binding.gainSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) = applyGain(progress + Gain.MIN_DB)
+            override fun onStartTrackingTouch(bar: SeekBar?) {}
+            override fun onStopTrackingTouch(bar: SeekBar?) {}
+        })
+        binding.gainValue.setOnClickListener {
+            if (settings.gainDb == 0) return@setOnClickListener
+            binding.gainSlider.progress = -Gain.MIN_DB // fires onProgressChanged -> applyGain(0)
+            Toast.makeText(this, R.string.gain_reset, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun applyGain(db: Int) {
+        settings.gainDb = db
+        recording?.gainDb = db
+        binding.gainValue.text = Gain.label(db)
+    }
+
+    // --- file name --------------------------------------------------------------
+
+    private fun showNameDialog() {
+        val field = AutoCompleteTextView(this).apply {
+            setText(settings.startingBaseName())
+            hint = getString(R.string.name_hint)
+            setSingleLine()
+            setAdapter(ArrayAdapter(this@MainActivity, android.R.layout.simple_dropdown_item_1line, settings.recentBaseNames))
+            threshold = 1
+            setOnClickListener { if (adapter.count > 0) showDropDown() }
+        }
+        val box = FrameLayout(this).apply {
+            val pad = (20 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad / 2, pad, 0)
+            addView(field)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.name_title)
+            .setView(box)
+            .setPositiveButton(R.string.ok) { _, _ ->
+                settings.nextBaseName = cleanName(field.text.toString()).ifEmpty { null }
+                refreshUi()
+            }
+            .setNeutralButton(R.string.name_fresh) { _, _ ->
+                settings.nextBaseName = settings.suggestedBaseName()
+                refreshUi()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    /** [raw] without characters a file name can't hold. */
+    private fun cleanName(raw: String): String = raw.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
+
+    /**
+     * The files the next video will be: `<name>.mp4`, and `<name>.wav` if the sound is kept as
+     * WAV too, with `_2`, `_3`, … added until neither exists, so no take overwrites another.
+     */
+    private fun nextFiles(dir: File, base: String): Pair<File, File?> {
+        val wav = settings.saveWav
+        val name = StorageUtil.nextAvailableName(base, "mp4") { candidate ->
+            File(dir, candidate).exists() || (wav && File(dir, candidate.removeSuffix(".mp4") + ".wav").exists())
+        }
+        val video = File(dir, name)
+        return video to (if (wav) File(dir, name.removeSuffix(".mp4") + ".wav") else null)
+    }
+
+    // --- recording --------------------------------------------------------------
+
+    private fun onRecordPressed() {
+        if (stopping) return
+        if (recording != null) {
+            stopRecording(reason = null)
+            return
+        }
+        if (!hasCapturePermissions()) {
+            requestNeededPermissions()
+            return
+        }
+        val f = format
+        if (f == null || !cameraOpen) {
+            openCamera()
+            return
+        }
+        // The chosen input must be there: never record from the phone's mic in its place.
+        val key = settings.inputDeviceKey
+        val input = when (val resolved = InputDevices.resolve(this, key)) {
+            is InputDevices.Resolved.Device -> resolved.info
+            InputDevices.Resolved.Automatic -> null
+            InputDevices.Resolved.Unavailable -> {
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.input_missing_title)
+                    .setMessage(getString(R.string.input_missing_message, InputDevices.labelFromKey(key)))
+                    .setPositiveButton(R.string.choose_input) { _, _ -> showInputPicker() }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+                return
+            }
+        }
+        val dir = settings.saveDirectoryFile()
+        dir.mkdirs()
+        val base = settings.startingBaseName()
+        val (file, wavFile) = nextFiles(dir, base)
+        val audioSource = CaptureSource.androidSource(settings.captureSource, CaptureSource.unprocessedSupported(this))
+        val hint = AvTiming.orientationHint(f.camera.sensorOrientation, deviceRotation, f.camera.frontFacing)
+        val rec = try {
+            VideoRecording(
+                camera, f, settings.audioSpec(), file, wavFile, analyzer, settings.gainDb, input, audioSource, hint,
+            ).also { r ->
+                r.onFailed = { error ->
+                    runOnUiThread {
+                        if (recording === r) stopRecording(reason = error?.message ?: getString(R.string.recording_error, "capture failed"))
+                    }
+                }
+                r.start { message -> runOnUiThread { if (recording === r) stopRecording(reason = message) } }
+            }
+        } catch (t: Throwable) {
+            Toast.makeText(this, getString(R.string.start_failed, t.message ?: t.toString()), Toast.LENGTH_LONG).show()
+            return
+        }
+        settings.rememberBaseName(base)
+        settings.nextBaseName = null
+        recording = rec
+        recordingStartedAt = SystemClock.elapsedRealtime()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        binding.spectrumView.setActive(true)
+        // No picture within a few seconds: the camera isn't drawing into the encoder.
+        handler.postDelayed({
+            if (recording === rec && !rec.pictureStarted) stopRecording(reason = getString(R.string.no_picture))
+        }, PICTURE_WAIT_MS)
+        refreshUi()
+    }
+
+    /**
+     * Ends the recording and saves it, off the main thread (finishing the files takes a moment).
+     * [reason], when given, is why it was stopped early, said with the result.
+     */
+    private fun stopRecording(reason: String?) {
+        val rec = recording ?: return
+        if (stopping) return
+        stopping = true
+        refreshUi()
+        thread(name = "stop-recording") {
+            val report = rec.stop()
+            runOnUiThread {
+                recording = null
+                stopping = false
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                binding.spectrumView.setActive(false)
+                analyzer.reset()
+                onRecordingStopped(report, reason)
+                if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) closeCamera()
+                refreshUi()
+            }
+        }
+    }
+
+    private fun onRecordingStopped(report: VideoRecording.Report, reason: String?) {
+        val file = report.file
+        if (file == null) {
+            val why = reason ?: report.error?.message ?: getString(R.string.no_picture)
+            Snackbar.make(binding.screen, getString(R.string.nothing_recorded, why), Snackbar.LENGTH_LONG).show()
+            return
+        }
+        MediaScannerConnection.scanFile(this, listOfNotNull(file, report.wavFile).map { it.absolutePath }.toTypedArray(), null, null)
+        val length = formatTime(report.durationUs / 1000)
+        val lines = mutableListOf(
+            if (report.wavFile != null) getString(R.string.saved_with_wav, file.name, length)
+            else getString(R.string.saved, file.name, length)
+        )
+        (reason ?: report.error?.let { it.message ?: it.toString() })?.let { lines.add(getString(R.string.recording_error, it)) }
+        when (report.clips.clippedAt) {
+            ClippedAt.INPUT -> lines.add(getString(R.string.clipped_input))
+            ClippedAt.GAIN -> lines.add(getString(R.string.clipped_gain))
+            ClippedAt.BOTH -> lines.add(getString(R.string.clipped_both))
+            null -> {}
+        }
+        if (!report.timedExactly) lines.add(getString(R.string.timed_estimate))
+        Snackbar.make(binding.screen, lines.joinToString("\n"), Snackbar.LENGTH_INDEFINITE)
+            .setAction(R.string.play) { play(file) }
+            .apply { view.findViewById<android.widget.TextView>(com.google.android.material.R.id.snackbar_text)?.maxLines = 8 }
+            .show()
+    }
+
+    private fun play(file: File) {
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.no_player, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // --- screen state ------------------------------------------------------------
+
+    private fun refreshRecordingState() {
+        val rec = recording
+        val ms = if (rec != null) SystemClock.elapsedRealtime() - recordingStartedAt else 0L
+        binding.timer.setTextIfChanged(formatTime(ms))
+        binding.recordingBadge.setTextIfChanged(if (rec != null) "● " + formatTime(ms) else "")
+        val now = SystemClock.elapsedRealtime()
+        val clips = rec?.clips
+        binding.clipInput.visibility = if (clips?.input?.within(now, CLIP_HOLD_MS) == true) View.VISIBLE else View.INVISIBLE
+        binding.clipGain.visibility = if (clips?.gain?.within(now, CLIP_HOLD_MS) == true) View.VISIBLE else View.INVISIBLE
+        val routed = rec?.routedInputLabel
+        if (routed == null) {
+            binding.inputRouted.visibility = View.GONE
+        } else {
+            val wanted = settings.inputDeviceKey
+            val matched = wanted.isEmpty() || InputDevices.match(InputDevices.options(this), wanted)?.label == routed
+            binding.inputRouted.setTextIfChanged(
+                getString(if (matched) R.string.input_routed else R.string.input_routed_mismatch, routed)
+            )
+            binding.inputRouted.visibility = View.VISIBLE
+        }
+    }
+
+    private fun refreshUi() {
+        val recordingNow = recording != null
+        binding.recordButton.setText(if (recordingNow) R.string.stop else R.string.record)
+        binding.recordButton.isEnabled = !stopping
+        binding.flipButton.isEnabled = !recordingNow && CameraCatalog.hasOther(this, settings.lensFacing)
+        binding.settingsButton.isEnabled = !recordingNow
+        binding.soundValue.isEnabled = !recordingNow
+        binding.nameValue.isEnabled = !recordingNow
+        binding.storageNote.visibility = if (PermissionUtil.hasStoragePermission(this)) View.GONE else View.VISIBLE
+
+        val options = InputDevices.options(this)
+        val key = settings.inputDeviceKey
+        binding.inputValue.text = InputDevices.summary(options, key)
+        binding.inputValue.setTextColor(
+            if (InputDevices.isUnavailable(options, key)) getColor(R.color.warn_red) else 0xFFFFFFFF.toInt()
+        )
+
+        val spec = settings.audioSpec()
+        val channels = getString(if (spec.channels >= 2) R.string.stereo else R.string.mono).lowercase(Locale.getDefault())
+        binding.soundValue.text = "Sound: ${AudioFormatSpec.hzLabel(spec.sampleRate)} · $channels · AAC ${spec.bitrateKbps} kbit/s" +
+            if (settings.saveWav) " · + WAV" else ""
+        val effective = InputDevices.effective(options, key)
+        val advice = InputDevices.rateAdvice(effective, spec.sampleRate, SampleRateSupport.supported(AudioFormat.M4A, spec.channels))
+        if (advice != null && effective != null) {
+            binding.rateAdvice.text = getString(R.string.rate_advice, effective.label, AudioFormatSpec.hzListLabel(advice.supported))
+            binding.rateAdvice.visibility = View.VISIBLE
+        } else {
+            binding.rateAdvice.visibility = View.GONE
+        }
+
+        if (!recordingNow) {
+            val (next, _) = nextFiles(settings.saveDirectoryFile(), settings.startingBaseName())
+            binding.nameValue.text = getString(R.string.next_file, next.name)
+        }
+
+        val f = format
+        if (f != null) {
+            val wavBytes = if (settings.saveWav) spec.sampleRate.toLong() * spec.channels * 2 else 0L
+            val bytesPerSecond = f.bitrateMbps * 1_000_000L / 8 + spec.bitrateKbps * 1000L / 8 + wavBytes
+            val left = StorageUtil.freeBytes(settings.saveDirectoryFile()) / bytesPerSecond.coerceAtLeast(1)
+            binding.statusText.text = getString(
+                R.string.status_line,
+                "${f.size.label.substringBefore(' ')} · ${f.fps} fps · ${f.bitrateMbps} Mbit/s",
+                settings.saveDirectoryFile().name,
+                StorageUtil.formatDuration(left),
+            )
+        }
+        refreshRecordingState()
+    }
+
+    private fun formatTime(ms: Long): String {
+        val s = ms / 1000
+        return if (s >= 3600) String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+        else String.format(Locale.US, "%02d:%02d", s / 60, s % 60)
+    }
+
+    private fun audioManager(): AudioManager = getSystemService(AUDIO_SERVICE) as AudioManager
+
+    // --- first run and permissions ---------------------------------------------
+
+    private var welcomeShown = false
+
+    private fun showWelcome() {
+        if (welcomeShown) return
+        welcomeShown = true
+        if (settings.firstRunComplete) {
+            requestNeededPermissions()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.welcome_title)
+            .setMessage(R.string.welcome_message)
+            .setCancelable(false)
+            .setPositiveButton(R.string.grant_permissions) { _, _ -> requestNeededPermissions() }
+            .show()
+    }
+
+    private fun requestNeededPermissions() {
+        val runtime = PermissionUtil.runtimePermissionsToRequest(this)
+        if (runtime.isNotEmpty()) requestRuntimePerms.launch(runtime) else afterRuntimePermissionResult()
+    }
+
+    private fun afterRuntimePermissionResult() {
+        welcomeShown = false
+        if (!hasCapturePermissions()) {
+            Toast.makeText(this, R.string.permissions_needed, Toast.LENGTH_LONG).show()
+            return
+        }
+        openCamera()
+        if (PermissionUtil.needsAllFilesAccessScreen()) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.all_files_title)
+                .setMessage(R.string.all_files_message)
+                .setPositiveButton(R.string.open_settings) { _, _ ->
+                    allFilesAccessLauncher.launch(PermissionUtil.allFilesAccessIntent(this))
+                }
+                .setNegativeButton(R.string.later) { _, _ -> maybeAskForDirectory() }
+                .show()
+            return
+        }
+        maybeAskForDirectory()
+    }
+
+    private fun maybeAskForDirectory() {
+        if (settings.saveDirectory != null) {
+            settings.firstRunComplete = true
+            refreshUi()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.choose_save_folder_title)
+            .setMessage(R.string.choose_save_folder_message)
+            .setPositiveButton(R.string.choose_folder) { _, _ ->
+                DirectoryPickerDialog.new(Settings.defaultSaveDirectory().absolutePath).show(supportFragmentManager, "dir_picker")
+            }
+            .setNegativeButton(R.string.use_default) { _, _ ->
+                val dir = Settings.defaultSaveDirectory()
+                dir.mkdirs()
+                settings.saveDirectory = dir.absolutePath
+                settings.firstRunComplete = true
+                refreshUi()
+            }
+            .setCancelable(false)
+            .show()
+    }
+
+    companion object {
+        private const val TICK_MS = 200L
+        /** How long a CLIP light stays lit after the last clipped buffer. */
+        private const val CLIP_HOLD_MS = 1500L
+        /** How long the camera has to deliver the first frame once recording starts. */
+        private const val PICTURE_WAIT_MS = 6000L
+    }
+}

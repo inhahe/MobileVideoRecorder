@@ -1,0 +1,21 @@
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+
+# Local-only, as in the voice recorder this app grew from, which publishes straight from its folder.
+CLAUDE.md
+# every .bat is a local dev script -- gradlew.bat is the Gradle wrapper, not ours
+*.bat
+!gradlew.bat
+
+# Build output captured by hand
+*.log

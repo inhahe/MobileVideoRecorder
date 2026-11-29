@@ -1,0 +1,93 @@
+# Video Recorder — design notes
+
+## Why it exists
+
+Recording video with a USB microphone gave silent videos in Samsung's camera app (Pro Video mode,
+with the mic shown as the input) and in Open Camera, while the voice recorder beside this project
+recorded the same mic fine. A test video had a sound track of digital silence that ended 0.7 s in:
+the camera apps' recording path (`MediaRecorder` and the like, asking 48 kHz stereo) got nothing
+usable from the mic, where the voice recorder's `AudioRecord` at its own settings did. So this app
+takes the picture through Camera2 and a hardware H.264 encoder, and the sound through the voice
+recorder's own capture code, and puts the two into one MP4 itself.
+
+## Architecture
+
+| File | Role |
+|---|---|
+| `MainActivity.kt` | The camera screen: preview, the sound's controls (input, sample rate, gain, clip lights, meter), the next name, Record/Stop, first-run permissions and folder. Owns the `CameraController` and the `VideoRecording` in progress. |
+| `SettingsActivity.kt` | The defaults, as rows built in code; offers only what this phone's camera and encoders can do (`CameraCatalog`, `SampleRateSupport`). |
+| `Settings.kt` | SharedPreferences: picture (lens, size, fps, bitrate, stabilization), sound (rate, channels, AAC bitrate, gain, input, processing, WAV), files (folder, name pattern, next name, recent names). `audioSpec()` snaps the rate to what the AAC encoder really does. |
+| `CameraCatalog.kt` | Each camera's characteristics: sizes the camera streams *and* the H.264 encoder takes, fixed fps ranges and the stream's top rate per size, preview sizes, stabilization, continuous video focus, and whether its timestamps are on `CLOCK_BOOTTIME` (`SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME`). `PictureFormat.resolve` snaps the settings to it. |
+| `CameraController.kt` | Camera2 on its own thread: a session with the preview alone while idle, with the preview and the encoder's input surface while recording (a new session each time); requests use `TEMPLATE_RECORD` with the fps fixed (`AE_TARGET_FPS_RANGE` fps..fps), continuous video focus, stabilization as set, and AE/AWB lock plus an AF trigger for **Lock AE/AF** (re-sent when the session is recreated). |
+| `VideoRecording.kt` | One take: starts the sound first, then the encoder and the camera's drawing into it; on stop, stops the camera's drawing (waiting for the session switch), ends the encoder, the sound, the muxer. Keeps what was recorded after an error; deletes a file with no picture. |
+| `VideoEncoder.kt` | `MediaCodec` H.264 with an input surface (keyframe every second, no B-frames asked for); a drain thread moves frames into the muxer. Each encoded frame's `presentationTimeUs` is the camera's timestamp for it. |
+| `AudioCapture.kt` | The voice recorder's capture (`AudioRecord`, `CaptureLoop`, `Gain`, `ClipRecord`, the meter) plus the alignment (`Aligner`) and the AAC encoder into the muxer (`AacTrack`), and the optional WAV (`WavPcmEncoder`). |
+| `AvMuxer.kt` | `MediaMuxer` shared by two threads: synchronized, holds samples until both tracks' formats are known, sets time 0 at the first video frame; finishing writes the MP4's index (without it nothing plays). |
+| `AvTiming.kt` | Pure: `AudioClock` (a frame's capture time from one anchor), `alignStart` (frames to drop or silence to pad), `orientationHint`. |
+| `VideoFormats.kt` | Pure: `VideoSize`, the sizes/fps/bitrates offered, the default bitrate, the preview's size. |
+| Copied from the voice recorder | `Gain`, `Clipping`, `CaptureSource`, `InputDevices`, `SampleRateSupport`, `AudioFormatSpec`, `CaptureLoop`, `SpectrumAnalyzer`, `SpectrumView`, `BarMotion`, `Fft`, `PcmEncoder` (WAV only), `StorageUtil`, `DirectoryPickerDialog`, `Insets`, `Views`, `PermissionUtil` (adapted: camera + mic). |
+
+## Sync: the picture and the sound on one clock
+
+Each video frame carries the camera's sensor timestamp, which the encoder keeps as its
+`presentationTimeUs`. The camera says which clock that is: `CLOCK_BOOTTIME`
+(`SystemClock.elapsedRealtimeNanos`) for `SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME`, otherwise in
+practice `CLOCK_MONOTONIC`. `AudioRecord.getTimestamp` gives a captured frame's time in either
+timebase; the sound uses the camera's.
+
+- The sound starts first (`AudioRecord` running before the camera draws into the encoder), and is
+  held, at most 10 s of it, until the first video frame reaches the muxer, which sets
+  `videoStartNanos`.
+- One `getTimestamp` reading anchors an `AudioClock`; every frame's time follows from the sample
+  rate (per-buffer readings jitter, which encoded would be clicks). A device that gives none within
+  a second of capture is anchored by an estimate (the buffer just read ended about now), and the
+  report says the timing was estimated.
+- `alignStart` then drops the held frames captured before `videoStartNanos`, or puts silence first
+  if the sound started after it, so file time 0 is the same moment in both; the AAC track's times
+  count frames from there, and the WAV starts at the same frame.
+- Drift: from then on the sound is timed by its own sample count, the picture by the camera's
+  clock; the two crystals may differ by tens of parts per million, a few tens of milliseconds over
+  a quarter of an hour.
+
+## Picture
+
+- Sizes: 4K, 1080p, 720p (16:9) where the camera's `MediaCodec` output sizes and an H.264 encoder's
+  capabilities both have them; frame rates where the camera lists a fixed range and the stream's
+  minimum frame duration allows it at that size.
+- Bitrate default: 0.28 bits a pixel a frame (about 17 Mbit/s for 1080p30, near what phones'
+  camera apps use), rounded to the offered list.
+- Orientation: the screen is portrait-only; the MP4's orientation hint is the sensor's orientation
+  plus how the phone is held when Record is pressed (`OrientationEventListener`), the other way
+  for the front camera. The preview is sized to the video's shape, below the status bar, at the
+  top; the controls' panel covers its lower part, so tapping the preview hides and shows it.
+- Edge-to-edge (targetSdk 35): the camera screen pads its top bar and panel by the system bars'
+  insets itself; the settings screen uses the voice recorder's `padBelowActionBar`.
+
+## Sound
+
+As in the voice recorder: the input by `InputDevices` (stored as type + name, never a silent
+fallback: a missing input stops the start, or, mid-recording, stops the recording and saves it,
+since a video can't be paused for a reconnect the way a sound recording can), `CaptureSource` for
+processing, `Gain` and the two clip kinds, the meter. The rates offered are
+`SampleRateSupport.supported(M4A, channels)`: the MP4's sound must be AAC, and the probe rejects a
+rate the AAC encoder claims but doesn't do. The WAV, when kept, has the capture rate.
+
+## Lifecycle
+
+Recording happens while `MainActivity` is in front (the screen is kept on meanwhile). Leaving it
+stops and saves the recording, then closes the camera: Android takes the camera from an app that
+isn't in front, so a foreground service would not keep the picture going. Stopping runs off the
+main thread (it waits for the camera and the encoders), and the result comes back as a snackbar
+with **Play** (a `FileProvider` URI to the video player).
+
+## Signing
+
+Debug-signed with the voice recorder's key (`local.properties`: `debugKeystore=`), checked by
+`gradlew checkReleaseKey` (SHA-256 `66:7F:61:11…`). A different application id, so the two apps
+install side by side.
+
+## Checking a build on the phone
+
+What the JVM tests can't reach: record 10 s with the USB mic as the input, clapping on camera at
+the start; then on the PC, `ffprobe` the MP4 (a video and an AAC stream, the right rate and length,
+the rotation) and check the clap's sound against the frame where the hands meet.

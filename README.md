@@ -1,0 +1,77 @@
+# Video Recorder (Android)
+
+A video recorder whose sound is recorded the way [Voice Recorder](../mobile%20voice%20recorder) records
+it: from the input **you** choose (a USB microphone, say), at the **sample rate** you choose, with a
+mic gain, clip warnings and a live meter. It exists because the phone's own camera apps take the
+sound through Android's video-recording path, which some USB microphones give nothing to: their
+videos came out silent while Voice Recorder recorded the same mic fine.
+
+## Features
+
+- **Sound as Voice Recorder takes it:** one `AudioRecord` reads the chosen input directly. The
+  **Input** row lists every attached capture device (phone mic, wired or Bluetooth headset, USB
+  microphones and interfaces), remembers the choice across reconnects, shows *"Recording from: …"*
+  while recording so you can see the USB mic is really in use, and turns red when the chosen
+  input is missing.
+- **No silent fallback to the phone's mic:** if the chosen input isn't connected when you press
+  Record, the app asks you to plug it in or pick another. If it's unplugged during a video, the
+  recording stops there and is saved, rather than carrying on with the phone's own microphone.
+- **Sample rate:** tap the **Sound** line to choose. The rates offered are the ones this phone's
+  AAC encoder really records (probed, since some claim rates they quietly don't do), and an input's
+  own rates are marked. A warning shows when the input records at another rate than the one chosen.
+- **Mic gain and clip lights:** −20 … +24 dB, adjustable while recording. Two **CLIP** lights:
+  beside **Input** when the sound arrives already clipped (too loud for the mic, at any gain),
+  beside **Mic gain** when the gain pushes it past full scale. After a video, the message says if
+  and where it clipped.
+- **Live meter** of the sound while recording.
+- **Microphone processing** (Settings): Android's voice processing, or raw capture for a mic that's
+  already clean.
+- **Also save the sound as WAV** (Settings): a lossless copy of the sound beside the video, starting
+  at the same moment as the video.
+- **Picture:** back or front camera (**Flip**), 4K, 1080p or 720p, at the frame rates the camera
+  can hold exactly (24, 25, 30, 60), with the bitrate of your choice (default: about what the
+  phone's own camera uses). **Lock AE/AF** holds exposure, white balance and focus where they are,
+  so the picture doesn't brighten, darken or refocus as you move; optional video stabilization.
+- **Portrait or landscape:** the video comes out the way the phone is held when you press Record.
+- **Framing:** tap the preview to hide the controls and see the whole picture; tap again to bring
+  them back.
+- **File names:** **Next:** shows the name the next video gets; tap it to change it, or pick from the
+  last 12 used. With **Reuse the last file name** on (the default), takes of one thing get the same
+  name with `_2`, `_3`, …; nothing is ever overwritten.
+- **Any folder:** choose where videos go with the built-in folder navigator (needs "All files
+  access"); they also show up in the gallery.
+- **After each video:** its name and length, a **Play** button, and what went wrong if anything did.
+
+## In sync
+
+The picture and the sound are put together by time, not by when each started: both are timed on
+the phone's system clock (the camera's own frame timestamps, and `AudioRecord`'s capture
+timestamps), and the sound is cut or padded to start exactly at the video's first frame. A phone
+that gives no capture timestamps for the sound gets an estimate instead, good to some tens of
+milliseconds, and the message after the video says so.
+
+## Requirements
+
+- Android 8.0 (API 26) or newer, with a camera and H.264 video encoding (every phone has both).
+- Built with AGP 8.7.2 / Gradle 8.13 / Kotlin 1.9.25, `compileSdk`/`targetSdk` 35.
+
+## Building and installing
+
+```
+build-apk.bat          builds VideoRecorder-<version>.apk in this folder
+update-phone.bat       builds, then installs onto the phone connected over USB (USB debugging on)
+```
+
+Or copy the APK to the phone and open it there. `local.properties` must point at the Android SDK
+(`sdk.dir=`, forward slashes) and name the signing key (`debugKeystore=`, the voice recorder's).
+
+## Limits
+
+- Recording stops (and saves) when the app leaves the screen, since Android takes the camera from
+  an app that isn't in front. Keep the screen on and the app open while recording; the app keeps
+  the screen from sleeping meanwhile.
+- No pause. See `known-issues.md` for the rest.
+
+## License
+
+MIT - see [LICENSE](LICENSE).

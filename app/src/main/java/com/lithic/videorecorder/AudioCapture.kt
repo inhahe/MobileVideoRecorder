@@ -1,0 +1,390 @@
+package com.lithic.videorecorder
+
+import android.annotation.SuppressLint
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat as AndroidAudioFormat
+import android.media.AudioRecord
+import android.media.AudioTimestamp
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
+import android.media.MediaFormat
+import android.os.SystemClock
+import java.io.File
+import kotlin.concurrent.thread
+import kotlin.math.min
+
+/**
+ * The sound of a video, captured as the voice recorder captures it: one `AudioRecord` reading
+ * 16-bit PCM from the chosen input (a USB mic, say) at the chosen rate, the gain applied in
+ * software, clipping counted, the spectrum meter fed. Android's own video recording takes the
+ * sound another way, which some USB mics give nothing to.
+ *
+ * The sound is laid against the picture by time: `AudioRecord.getTimestamp` says when the frames
+ * were captured, on the camera's clock ([bootTime]), and the sound is held until the picture's
+ * first frame exists ([AvMuxer.videoStartNanos]); then whatever came before that frame is
+ * dropped, or silence put first if the sound started after it, so that the file's time 0 is the
+ * same moment in both. From there it is encoded to AAC into the MP4, and, if [wavFile] is given,
+ * written to that WAV as well, from the same moment.
+ *
+ * @param spec the sound's format: AAC at a rate the device's encoder really does.
+ * @param initialInput the input to record from, null for Android's choice ("Automatic").
+ * @param audioSource the `MediaRecorder.AudioSource` ([CaptureSource]).
+ * @param bootTime time the sound on `CLOCK_BOOTTIME` (the camera's timestamps are), not `CLOCK_MONOTONIC`.
+ */
+class AudioCapture(
+    private val spec: AudioFormatSpec,
+    private val muxer: AvMuxer,
+    private val wavFile: File?,
+    private val analyzer: SpectrumAnalyzer?,
+    initialGainDb: Int,
+    initialInput: AudioDeviceInfo?,
+    private val audioSource: Int,
+    private val bootTime: Boolean,
+) {
+    /** Cached linear multiplier so the capture loop never does a pow() per buffer. */
+    @Volatile private var gainLinear: Float = Gain.linear(initialGainDb)
+
+    /** Digital input gain in dB; safe to change while recording (the next buffer takes it). */
+    @Volatile var gainDb: Int = initialGainDb
+        set(value) {
+            val clamped = value.coerceIn(Gain.MIN_DB, Gain.MAX_DB)
+            field = clamped
+            gainLinear = Gain.linear(clamped)
+        }
+
+    /**
+     * The input to record from (a hint: see [routedInputLabel] for where capture really is).
+     * Changing it mid-recording re-routes the running stream.
+     */
+    @Volatile var preferredInput: AudioDeviceInfo? = initialInput
+        set(value) {
+            field = value
+            try { audioRecord?.setPreferredDevice(value) } catch (_: Throwable) {}
+        }
+
+    /** Label of the device the sound is really coming from, or null when not capturing. */
+    val routedInputLabel: String?
+        get() = audioRecord?.routedDevice?.let { InputDevices.optionFor(it).label }
+
+    /** How the sound has clipped so far. Written only by the capture thread, a whole record at a time. */
+    @Volatile var clips: ClipRecord = ClipRecord.NONE
+        private set
+
+    /**
+     * False when the device gave no capture timestamps and the sound's start was placed by when
+     * its buffers arrived instead: in step with the picture to within some tens of milliseconds,
+     * not exactly.
+     */
+    @Volatile var timedExactly = true
+        private set
+
+    /** Called on the capture thread when capture ends by itself with an error. */
+    @Volatile var onCaptureFailed: (() -> Unit)? = null
+
+    @Volatile private var recording = false
+    private var worker: Thread? = null
+    private var audioRecord: AudioRecord? = null
+    private var aac: AacTrack? = null
+    private var wav: WavPcmEncoder? = null
+    @Volatile private var failure: Throwable? = null
+
+    private val frameBytes = 2 * spec.channels
+    private val channelMask =
+        if (spec.channels >= 2) AndroidAudioFormat.CHANNEL_IN_STEREO else AndroidAudioFormat.CHANNEL_IN_MONO
+
+    @SuppressLint("MissingPermission") // RECORD_AUDIO is checked before recording starts.
+    fun start() {
+        val minBuffer = AudioRecord.getMinBufferSize(spec.sampleRate, channelMask, AndroidAudioFormat.ENCODING_PCM_16BIT)
+        if (minBuffer == AudioRecord.ERROR || minBuffer == AudioRecord.ERROR_BAD_VALUE) {
+            throw IllegalStateException("Sample rate ${spec.sampleRate} not supported for capture")
+        }
+        val bufferSize = minBuffer * 2
+        val ar = AudioRecord(audioSource, spec.sampleRate, channelMask, AndroidAudioFormat.ENCODING_PCM_16BIT, bufferSize)
+        if (ar.state != AudioRecord.STATE_INITIALIZED) {
+            ar.release()
+            throw IllegalStateException("AudioRecord failed to initialise")
+        }
+        preferredInput?.let { ar.setPreferredDevice(it) }
+        audioRecord = ar
+        try {
+            aac = AacTrack(spec, muxer).also { it.start() }
+            wav = wavFile?.let { file -> WavPcmEncoder(spec, file).also { it.start() } }
+        } catch (t: Throwable) {
+            releaseAll()
+            throw t
+        }
+
+        analyzer?.reset()
+        recording = true
+        ar.startRecording()
+        val aligner = Aligner(ar)
+        val loop = CaptureLoop(
+            buffer = ByteArray(CaptureLoop.readBytes(spec.sampleRate, spec.channels, bufferSize)),
+            read = { ar.read(it, 0, it.size) },
+            deliver = { buffer, read ->
+                // Gain first, so the file, the meter and the clip warnings all agree.
+                val clipped = Gain.apply(buffer, read, gainLinear)
+                if (clipped.any) clips = clips.add(clipped, SystemClock.elapsedRealtime())
+                analyzer?.push(buffer, read, spec.channels, spec.sampleRate)
+                aligner.deliver(buffer, read)
+            },
+            clearMeter = { analyzer?.reset() },
+            isRecording = { recording },
+            isPaused = { false },
+        )
+        worker = thread(name = "audio-capture") {
+            try {
+                loop.run()
+            } catch (t: Throwable) {
+                failure = t
+            }
+            if (failure != null) onCaptureFailed?.invoke()
+        }
+    }
+
+    /**
+     * Stops capture and finishes the sound: the AAC track's last frames into the muxer, and the WAV.
+     * Throws what stopped capture, if it failed; what was captured before is kept either way.
+     */
+    fun stop() {
+        recording = false
+        worker?.join()
+        worker = null
+        try { audioRecord?.stop() } catch (_: Throwable) {}
+        var error = failure
+        try {
+            if (aac?.finish() == false) muxer.noAudio()
+        } catch (t: Throwable) {
+            if (error == null) error = t
+            muxer.noAudio()
+        }
+        try {
+            wav?.finish()
+        } catch (t: Throwable) {
+            if (error == null) error = t
+        }
+        releaseAll()
+        analyzer?.reset()
+        error?.let { throw it }
+    }
+
+    private fun releaseAll() {
+        audioRecord?.release()
+        audioRecord = null
+        aac = null
+        wav = null
+    }
+
+    /**
+     * Lays the captured sound against the picture: anchors the [AudioClock], holds the sound until
+     * the picture's first frame is known, then drops what came before it (or pads silence) and
+     * passes everything on. Used only on the capture thread.
+     */
+    private inner class Aligner(private val ar: AudioRecord) {
+        private val clock = AudioClock(spec.sampleRate)
+        private val stamp = AudioTimestamp()
+        private val timebase = if (bootTime) AudioTimestamp.TIMEBASE_BOOTTIME else AudioTimestamp.TIMEBASE_MONOTONIC
+        private val held = ArrayDeque<Chunk>()
+        private var heldBytes = 0L
+        private var framesRead = 0L
+        private var aligned = false
+        private var dropBytes = 0L
+        private var fedFrames = 0L
+        private val maxHeldBytes = spec.sampleRate.toLong() * frameBytes * MAX_HOLD_SECONDS
+
+        private inner class Chunk(val startFrame: Long, val data: ByteArray)
+
+        fun deliver(buffer: ByteArray, read: Int) {
+            val startFrame = framesRead
+            framesRead += read / frameBytes
+            if (!clock.anchored) anchor()
+            if (aligned) {
+                feed(buffer, 0, read)
+                return
+            }
+            held.addLast(Chunk(startFrame, buffer.copyOf(read)))
+            heldBytes += read
+            // The picture is slow to start: keep only the last few seconds, which is all it can need.
+            while (heldBytes > maxHeldBytes && held.size > 1) heldBytes -= held.removeFirst().data.size
+            val videoStart = muxer.videoStartNanos
+            if (clock.anchored && videoStart >= 0) align(videoStart)
+        }
+
+        /**
+         * One capture timestamp anchors the clock. A device that gives none within a second gets
+         * an estimate instead: the buffer just read ended about now.
+         */
+        private fun anchor() {
+            val ok = try {
+                ar.getTimestamp(stamp, timebase) == AudioRecord.SUCCESS && stamp.nanoTime > 0
+            } catch (_: Throwable) {
+                false
+            }
+            if (ok) {
+                clock.anchor(stamp.framePosition, stamp.nanoTime)
+            } else if (framesRead >= spec.sampleRate) {
+                val now = if (bootTime) SystemClock.elapsedRealtimeNanos() else System.nanoTime()
+                clock.anchor(framesRead, now)
+                timedExactly = false
+            }
+        }
+
+        private fun align(videoStartNanos: Long) {
+            val first = held.first()
+            val a = AvTiming.alignStart(clock.timeOf(first.startFrame), videoStartNanos, spec.sampleRate)
+            if (a.padFrames > 0) feedSilence(a.padFrames)
+            dropBytes = a.dropFrames * frameBytes
+            aligned = true
+            for (chunk in held) feed(chunk.data, 0, chunk.data.size)
+            held.clear()
+            heldBytes = 0
+        }
+
+        private fun feedSilence(frames: Long) {
+            val silence = ByteArray(SILENCE_CHUNK_FRAMES * frameBytes)
+            var left = frames
+            while (left > 0) {
+                val n = min(left, SILENCE_CHUNK_FRAMES.toLong()).toInt()
+                feed(silence, 0, n * frameBytes)
+                left -= n
+            }
+        }
+
+        private fun feed(data: ByteArray, offset: Int, length: Int) {
+            var off = offset
+            var len = length
+            if (dropBytes > 0) {
+                val skip = min(dropBytes, len.toLong()).toInt()
+                off += skip
+                len -= skip
+                dropBytes -= skip
+                if (len <= 0) return
+            }
+            val ptsUs = fedFrames * 1_000_000L / spec.sampleRate
+            aac?.encode(data, off, len, ptsUs)
+            wav?.let { if (off == 0) it.encode(data, len) else it.encode(data.copyOfRange(off, off + len), len) }
+            fedFrames += len / frameBytes
+        }
+    }
+
+    companion object {
+        /** Seconds of sound held while waiting for the picture's first frame. */
+        private const val MAX_HOLD_SECONDS = 10
+        private const val SILENCE_CHUNK_FRAMES = 4096
+    }
+}
+
+/**
+ * The sound's AAC encoder, writing into the shared [AvMuxer]. Fed on the capture thread, with
+ * each buffer's time in the file; drained there too.
+ */
+private class AacTrack(private val spec: AudioFormatSpec, private val muxer: AvMuxer) {
+    private val info = MediaCodec.BufferInfo()
+    private var codec: MediaCodec? = null
+    private var trackAdded = false
+    private var sawOutputEos = false
+    private var lastPtsUs = 0L
+
+    fun start() {
+        val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, spec.sampleRate, spec.channels).apply {
+            setInteger(MediaFormat.KEY_BIT_RATE, spec.bitrateKbps * 1000)
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_INPUT_SIZE)
+            setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+        }
+        // The encoder SampleRateSupport probed, so the rate offered and the rate encoded agree.
+        val name = try {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(format)
+        } catch (_: Throwable) {
+            null
+        }
+        val c = if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+        try {
+            c.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            c.start()
+        } catch (t: Throwable) {
+            c.release()
+            throw t
+        }
+        codec = c
+    }
+
+    /** Encodes [length] bytes of [data] from [offset], the first of which is at [ptsUs] in the file. */
+    fun encode(data: ByteArray, offset: Int, length: Int, ptsUs: Long) {
+        val c = codec ?: return
+        val frameBytes = 2 * spec.channels
+        var done = 0
+        while (done < length) {
+            drain(endOfStream = false)
+            val index = c.dequeueInputBuffer(TIMEOUT_US)
+            if (index < 0) continue
+            val input = c.getInputBuffer(index) ?: continue
+            input.clear()
+            val chunk = min(input.remaining() / frameBytes * frameBytes, length - done)
+            input.put(data, offset + done, chunk)
+            val at = ptsUs + (done / frameBytes).toLong() * 1_000_000L / spec.sampleRate
+            c.queueInputBuffer(index, 0, chunk, at, 0)
+            lastPtsUs = at
+            done += chunk
+        }
+    }
+
+    /**
+     * Ends the stream and waits for its last frames to reach the muxer. Returns whether the track
+     * was ever added to it (false: nothing was encoded, so the file has no sound track).
+     */
+    fun finish(): Boolean {
+        val c = codec ?: return trackAdded
+        try {
+            var queued = false
+            val deadline = System.currentTimeMillis() + FINISH_TIMEOUT_MS
+            while (!queued && System.currentTimeMillis() < deadline) {
+                val index = c.dequeueInputBuffer(TIMEOUT_US)
+                if (index >= 0) {
+                    c.queueInputBuffer(index, 0, 0, lastPtsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    queued = true
+                } else {
+                    drain(endOfStream = false)
+                }
+            }
+            while (!sawOutputEos && System.currentTimeMillis() < deadline) drain(endOfStream = true)
+        } finally {
+            try { c.stop() } catch (_: Throwable) {}
+            try { c.release() } catch (_: Throwable) {}
+            codec = null
+        }
+        return trackAdded
+    }
+
+    private fun drain(endOfStream: Boolean) {
+        val c = codec ?: return
+        val timeout = if (endOfStream) TIMEOUT_US else 0L
+        while (true) {
+            val index = c.dequeueOutputBuffer(info, timeout)
+            when {
+                index == MediaCodec.INFO_TRY_AGAIN_LATER -> return
+                index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    muxer.addAudioTrack(c.outputFormat)
+                    trackAdded = true
+                }
+                index >= 0 -> {
+                    val buffer = c.getOutputBuffer(index)
+                    if (buffer != null && info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                        muxer.writeAudio(buffer, info)
+                    }
+                    c.releaseOutputBuffer(index, false)
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                        sawOutputEos = true
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    companion object {
+        private const val TIMEOUT_US = 10_000L
+        private const val MAX_INPUT_SIZE = 1 shl 16
+        private const val FINISH_TIMEOUT_MS = 5_000L
+    }
+}

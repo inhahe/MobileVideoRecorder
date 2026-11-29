@@ -1,0 +1,119 @@
+<resources>
+    <string name="app_name">Video Recorder</string>
+
+    <!-- Main screen -->
+    <string name="record">● Record</string>
+    <string name="stop">■ Stop</string>
+    <string name="flip_camera">Flip</string>
+    <string name="lock">Lock AE/AF</string>
+    <string name="unlock">Locked ✓</string>
+    <string name="settings">Settings</string>
+    <string name="input_label">Input</string>
+    <string name="gain_label">Mic gain</string>
+    <string name="clip">CLIP</string>
+    <string name="gain_reset">Gain reset to 0 dB</string>
+    <string name="next_file">Next: %1$s</string>
+    <string name="input_routed">Recording from: %1$s</string>
+    <string name="input_routed_mismatch">Recording from: %1$s (not the chosen input: Android routed it elsewhere)</string>
+    <string name="no_camera">This phone has no camera that can record video.</string>
+    <string name="folder_access_needed">Folder access needed: tap to grant "All files access" (on Android 13 and later, for an app installed from a file, first App info → ⋮ → "Allow restricted settings").</string>
+    <string name="status_line">%1$s · %2$s · about %3$s left</string>
+
+    <!-- Input -->
+    <string name="input_automatic">Automatic (system default)</string>
+    <string name="input_picker_title">Record sound from</string>
+    <string name="input_missing_title">Input not connected</string>
+    <string name="input_missing_message">%1$s isn\'t connected. Plug it in, or choose another input. (The app never records from the phone\'s own microphone in its place.)</string>
+    <string name="choose_input">Choose input</string>
+    <string name="input_lost">%1$s was unplugged, so the recording was stopped there and saved rather than carry on with the phone\'s microphone.</string>
+
+    <!-- Sample rate -->
+    <string name="rate_picker_title">Sample rate</string>
+    <string name="rate_native">%1$s (the input\'s own)</string>
+    <string name="rate_advice">%1$s records at %2$s: other rates are resampled.</string>
+
+    <!-- File name -->
+    <string name="name_title">Next video\'s name</string>
+    <string name="name_hint">File name (without extension)</string>
+    <string name="name_fresh">Fresh name</string>
+    <string name="ok">OK</string>
+    <string name="cancel">Cancel</string>
+
+    <!-- After recording -->
+    <string name="saved">Saved %1$s (%2$s)</string>
+    <string name="saved_with_wav">Saved %1$s and its WAV (%2$s)</string>
+    <string name="play">Play</string>
+    <string name="recording_error">The recording stopped with an error: %1$s. What was recorded until then is saved.</string>
+    <string name="nothing_recorded">Nothing was recorded: %1$s</string>
+    <string name="start_failed">Couldn\'t start recording: %1$s</string>
+    <string name="no_picture">The camera gave no picture</string>
+    <string name="clipped_input">The sound clipped at the input: it was too loud for the mic, at any gain. Move the mic back or speak more softly.</string>
+    <string name="clipped_gain">The mic gain pushed the sound past full scale. Lower the gain.</string>
+    <string name="clipped_both">The sound clipped, at the input and through the gain: lower the gain, and move the mic back.</string>
+    <string name="timed_estimate">This phone gave no timing for the sound, so its start was placed by an estimate: it may be off from the picture by some tens of milliseconds.</string>
+    <string name="no_player">No app here plays videos</string>
+
+    <!-- First run -->
+    <string name="welcome_title">Welcome</string>
+    <string name="welcome_message">Video Recorder records video with the sound taken the way Voice Recorder takes it: from the input you choose, a USB microphone for one, at the sample rate you choose. It needs the camera, the microphone, and access to the folder you save into.</string>
+    <string name="grant_permissions">Grant permissions</string>
+    <string name="permissions_needed">Video Recorder needs the camera and the microphone to record.</string>
+    <string name="all_files_title">Storage access</string>
+    <string name="all_files_message">To save videos into any folder you pick, please enable "Allow access to manage all files" on the next screen.</string>
+    <string name="open_settings">Open settings</string>
+    <string name="later">Later</string>
+    <string name="choose_save_folder_title">Choose a save folder</string>
+    <string name="choose_save_folder_message">Where should new videos be saved? You can pick a folder or use the default (Movies/VideoRecordings).</string>
+    <string name="choose_folder">Choose folder</string>
+    <string name="use_default">Use default</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="section_picture">Picture</string>
+    <string name="section_sound">Sound</string>
+    <string name="section_files">Files</string>
+    <string name="setting_folder">Save folder</string>
+    <string name="setting_camera">Camera</string>
+    <string name="camera_back">Back</string>
+    <string name="camera_front">Front</string>
+    <string name="setting_size">Size</string>
+    <string name="setting_fps">Frame rate</string>
+    <string name="setting_video_bitrate">Video bitrate</string>
+    <string name="bitrate_default">Default for the size (%1$s)</string>
+    <string name="setting_stabilization">Video stabilization</string>
+    <string name="stabilization_unavailable">Not available on this camera</string>
+    <string name="setting_rate">Sample rate</string>
+    <string name="setting_channels">Channels</string>
+    <string name="mono">Mono</string>
+    <string name="stereo">Stereo</string>
+    <string name="setting_audio_bitrate">Sound bitrate (AAC)</string>
+    <string name="setting_processing">Microphone processing</string>
+    <string name="processing_processed">Voice processing (noise reduction, auto-gain): for the phone\'s own mic</string>
+    <string name="processing_raw">Raw: for a USB or line-level mic that is already clean</string>
+    <string name="processing_raw_fallback">Raw (this phone has no unprocessed path: the least-processed one it has)</string>
+    <string name="setting_wav">Also save the sound as WAV</string>
+    <string name="setting_reuse_name">Reuse the last file name</string>
+    <string name="setting_clear_names">Forget remembered file names</string>
+    <string name="names_cleared">Remembered names cleared</string>
+    <string name="on">On</string>
+    <string name="off">Off</string>
+
+    <!-- Directory picker -->
+    <string name="save_folder_label">Save folder</string>
+    <string name="up">Up</string>
+    <string name="new_folder">New folder</string>
+    <string name="choose_folder_title">Choose folder</string>
+    <string name="use_this_folder">Use this folder</string>
+    <string name="new_folder_title">Create new folder</string>
+    <string name="folder_name_hint">Folder name</string>
+    <string name="create">Create</string>
+    <string name="create_failed">Couldn\'t create folder</string>
+    <string name="folder_exists">A folder with that name already exists</string>
+    <string name="invalid_folder_name">Invalid folder name</string>
+    <string name="cant_create_here">Can\'t create a folder here (read-only)</string>
+    <string name="folder_writable">✓ You can save here</string>
+    <string name="folder_readonly">✕ This folder is read-only</string>
+    <string name="folder_not_writable">This folder can\'t be written to</string>
+    <string name="folder_off_limits">This folder is off-limits</string>
+    <string name="no_subfolders">(no sub-folders)</string>
+</resources>
