@@ -35,7 +35,8 @@ videos came out silent while Voice Recorder recorded the same mic fine.
 - **Portrait or landscape:** the video comes out the way the phone is held when you press Record.
 - **Framing:** tap the preview to hide the controls and see the whole picture; tap again to bring
   them back.
-- **File names:** **Next:** shows the name the next video gets; tap it to change it, or pick from the
+- **File names:** **Next:** shows the name the next video gets (kept up to the second when the name
+  holds the time), and **Recording:** the one being written; tap it to change it, or pick from the
   last 12 used. With **Reuse the last file name** on (the default), takes of one thing get the same
   name with `_2`, `_3`, …; nothing is ever overwritten.
 - **Any folder:** choose where videos go with the built-in folder navigator (needs "All files

@@ -69,9 +69,15 @@ class MainActivity : AppCompatActivity() {
     private val timerTick = object : Runnable {
         override fun run() {
             refreshRecordingState()
+            // A name may hold the time: keep "Next:" the name Record would give now.
+            if (recording == null && SystemClock.elapsedRealtime() - nameShownAt >= NAME_REFRESH_MS) refreshNextName()
             handler.postDelayed(this, TICK_MS)
         }
     }
+
+    /** The base name "Next:" shows, which the next take gets; null until shown. */
+    private var shownBaseName: String? = null
+    private var nameShownAt = 0L
 
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>?) = onDevicesChanged()
@@ -434,7 +440,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
         dir.mkdirs()
-        val base = settings.startingBaseName()
+        // The name on the screen, which may hold the time it was shown (up to a second ago).
+        val base = shownBaseName ?: settings.startingBaseName()
         val (file, wavFile) = nextFiles(dir, base)
         val audioSource = CaptureSource.androidSource(settings.captureSource, CaptureSource.unprocessedSupported(this))
         val hint = AvTiming.orientationHint(f.camera.sensorOrientation, deviceRotation, f.camera.frontFacing)
@@ -454,6 +461,7 @@ class MainActivity : AppCompatActivity() {
         settings.nextBaseName = null
         recording = rec
         recordingStartedAt = SystemClock.elapsedRealtime()
+        binding.nameValue.setTextIfChanged(getString(R.string.recording_to, file.name))
         lastSpaceCheckMs = 0L
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         binding.spectrumView.setActive(true)
@@ -595,10 +603,7 @@ class MainActivity : AppCompatActivity() {
             binding.rateAdvice.visibility = View.GONE
         }
 
-        if (!recordingNow) {
-            val (next, _) = nextFiles(settings.saveDirectoryFile(), settings.startingBaseName())
-            binding.nameValue.text = getString(R.string.next_file, next.name)
-        }
+        if (!recordingNow) refreshNextName()
 
         val f = format
         if (f != null) {
@@ -625,6 +630,15 @@ class MainActivity : AppCompatActivity() {
      * is still being written while the take ends (a few seconds of it).
      */
     private fun lowSpaceBytes(f: PictureFormat): Long = LOW_SPACE_MARGIN_BYTES + bytesPerSecond(f) * LOW_SPACE_SECONDS
+
+    /** Shows, as "Next:", the file the next take will be, and remembers its base name for Record. */
+    private fun refreshNextName() {
+        val base = settings.startingBaseName()
+        shownBaseName = base
+        nameShownAt = SystemClock.elapsedRealtime()
+        val (next, _) = nextFiles(settings.saveDirectoryFile(), base)
+        binding.nameValue.setTextIfChanged(getString(R.string.next_file, next.name))
+    }
 
     private fun formatTime(ms: Long): String {
         val s = ms / 1000
@@ -704,6 +718,8 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TICK_MS = 200L
+        /** How often "Next:" is worked out again while idle. */
+        private const val NAME_REFRESH_MS = 1000L
         /** How long a CLIP light stays lit after the last clipped buffer. */
         private const val CLIP_HOLD_MS = 1500L
         /** How long the camera has to deliver the first frame once recording starts. */

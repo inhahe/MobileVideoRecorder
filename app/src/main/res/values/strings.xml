@@ -13,6 +13,7 @@
     <string name="clip">CLIP</string>
     <string name="gain_reset">Gain reset to 0 dB</string>
     <string name="next_file">Next: %1$s</string>
+    <string name="recording_to">Recording: %1$s</string>
     <string name="input_routed">Recording from: %1$s</string>
     <string name="input_routed_mismatch">Recording from: %1$s (not the chosen input: Android routed it elsewhere)</string>
     <string name="no_camera">This phone has no camera that can record video.</string>
