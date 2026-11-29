@@ -30,6 +30,61 @@ fun aacEncoderName(format: MediaFormat): String? = try {
 private const val AAC_MAX_INPUT_SIZE = 1 shl 16
 
 /**
+ * [AacPriming]'s measurements on this phone, one per encoder and format. Each is measured in the
+ * background once in each run of the app, so an update to the encoder (which can come without one
+ * to Android) or a bad measurement is put right by the next run, and remembered between runs, so a
+ * take starts at once with the last value. Thread-safe.
+ */
+class AacPrimingStore(private val settings: Settings) {
+    private val lock = Object()
+    /** Formats measured, or being measured, in this run. */
+    private val started = HashSet<String>()
+    private val running = HashSet<String>()
+
+    /** Starts measuring [spec]'s encoder in the background, unless that was done in this run. */
+    fun refresh(spec: AudioFormatSpec) {
+        val key = key(spec)
+        synchronized(lock) {
+            if (!started.add(key)) return
+            running.add(key)
+        }
+        Thread({
+            try {
+                val format = aacFormat(spec)
+                aacEncoderName(format)?.let { encoder ->
+                    AacPriming.measure(encoder, format, spec.sampleRate, spec.channels)?.let { settings.setAacPriming(encoder, spec, it) }
+                }
+            } finally {
+                synchronized(lock) {
+                    running.remove(key)
+                    lock.notifyAll()
+                }
+            }
+        }, "aac-priming").start()
+    }
+
+    /**
+     * The priming for [spec], in frames: waits up to [waitMs] for a measurement under way, then
+     * takes the one remembered; 0 if there is none (as if there were no priming).
+     */
+    fun frames(spec: AudioFormatSpec, waitMs: Long): Int {
+        val key = key(spec)
+        synchronized(lock) {
+            val deadline = System.currentTimeMillis() + waitMs
+            while (key in running) {
+                val left = deadline - System.currentTimeMillis()
+                if (left <= 0) break
+                lock.wait(left)
+            }
+        }
+        val encoder = aacEncoderName(aacFormat(spec)) ?: return 0
+        return settings.aacPriming(encoder, spec) ?: 0
+    }
+
+    private fun key(spec: AudioFormatSpec) = "${spec.sampleRate}:${spec.channels}:${spec.bitrateKbps}"
+}
+
+/**
  * How late an AAC encoder's sound comes out. An encoder's first output holds priming, its own
  * frames from before the first input's sound (about 2000 frames at 48 kHz for Android's own
  * encoder), yet is stamped with the first input's time; players don't trim it unless the file

@@ -34,7 +34,8 @@ import kotlin.math.min
  * @param initialInput the input to record from, null for Android's choice ("Automatic").
  * @param audioSource the `MediaRecorder.AudioSource` ([CaptureSource]).
  * @param aacPrimingFrames how late the AAC encoder's sound comes out ([AacPriming]): the track
- *   leaves that much of its start out of the encoder's input, so its sound is on time.
+ *   leaves that much of its start out of the encoder's input, so its sound is on time. Asked on
+ *   the capture thread, when the first sound goes in.
  */
 class AudioCapture(
     private val spec: AudioFormatSpec,
@@ -44,7 +45,7 @@ class AudioCapture(
     initialGainDb: Int,
     initialInput: AudioDeviceInfo?,
     private val audioSource: Int,
-    private val aacPrimingFrames: Int,
+    private val aacPrimingFrames: () -> Int,
 ) {
     /** Cached linear multiplier so the capture loop never does a pow() per buffer. */
     @Volatile private var gainLinear: Float = Gain.linear(initialGainDb)
@@ -377,15 +378,15 @@ class AudioCapture(
 private class AacTrack(
     private val spec: AudioFormatSpec,
     private val muxer: AvMuxer,
-    primingFrames: Int,
+    private val primingFrames: () -> Int,
 ) {
     private val info = MediaCodec.BufferInfo()
     private var codec: MediaCodec? = null
     private var samplesWritten = 0L
     private var sawOutputEos = false
     private var lastPtsUs = 0L
-    /** Frames of the start still to leave out, so the encoder's priming makes up for them. */
-    private var skipFrames = primingFrames.toLong()
+    /** Frames of the start still to leave out, so the encoder's priming makes up for them; -1 until asked. */
+    private var skipFrames = -1L
     /** Frames queued into the encoder: its input's time. */
     private var inputFrames = 0L
 
@@ -412,6 +413,7 @@ private class AacTrack(
         val c = codec ?: return
         val frameBytes = 2 * spec.channels
         var done = 0
+        if (skipFrames < 0) skipFrames = primingFrames().toLong()
         if (skipFrames > 0) {
             val skip = min(skipFrames * frameBytes, length.toLong()).toInt()
             skipFrames -= skip / frameBytes
