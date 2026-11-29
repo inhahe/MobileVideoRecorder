@@ -28,10 +28,7 @@ class VideoRecording(
 ) {
     private val muxer = AvMuxer(file, orientationHint)
     private var video: VideoEncoder? = null
-    private val audio = AudioCapture(
-        audioSpec, muxer, wavFile, analyzer, gainDb, input, audioSource,
-        bootTime = format.camera.realtimeTimestamps,
-    )
+    private val audio = AudioCapture(audioSpec, muxer, wavFile, analyzer, gainDb, input, audioSource)
 
     /** What a finished recording came to. */
     class Report(
@@ -43,7 +40,7 @@ class VideoRecording(
         val clips: ClipRecord,
         /** What ended the recording early or spoiled part of it, if anything did. */
         val error: Throwable?,
-        /** False when the sound was placed by an estimate, not the device's own timestamps. */
+        /** False when the sound or the picture was placed by an estimate, not its own timestamps. */
         val timedExactly: Boolean,
     )
 
@@ -120,7 +117,7 @@ class VideoRecording(
             durationUs = muxer.videoEndUs,
             clips = audio.clips,
             error = errors.firstOrNull(),
-            timedExactly = audio.timedExactly,
+            timedExactly = audio.timedExactly && muxer.pictureTimedExactly,
         )
     }
 

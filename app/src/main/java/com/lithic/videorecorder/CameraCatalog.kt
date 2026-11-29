@@ -12,7 +12,7 @@ import android.media.MediaFormat
 
 /**
  * One camera and what it can record, from its characteristics: the sizes and frame rates offered
- * (those the H.264 encoder takes too), its preview size, and the clock its frame timestamps are on.
+ * (those the H.264 encoder takes too), and its preview size.
  */
 class CameraInfo(
     val id: String,
@@ -20,12 +20,6 @@ class CameraInfo(
     val facing: Int,
     /** How far the sensor's picture is turned from the phone's natural orientation. */
     val sensorOrientation: Int,
-    /**
-     * Whether its frame timestamps count `SystemClock.elapsedRealtimeNanos` (`CLOCK_BOOTTIME`).
-     * Otherwise they are on the monotonic clock (`System.nanoTime`), as cameras that say
-     * "unknown" use in practice; [AudioCapture] times the sound on the same one.
-     */
-    val realtimeTimestamps: Boolean,
     /** Sizes offered, largest first: those the camera streams and the encoder takes. */
     val videoSizes: List<VideoSize>,
     val stabilizationAvailable: Boolean,
@@ -125,8 +119,6 @@ object CameraCatalog {
             id = id,
             facing = facing,
             sensorOrientation = chars[CameraCharacteristics.SENSOR_ORIENTATION] ?: 90,
-            realtimeTimestamps = chars[CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE] ==
-                CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME,
             videoSizes = VideoFormats.sizes(codecSizes) { encoderSupports(it) },
             stabilizationAvailable = stabilization,
             continuousVideoFocus = afModes?.contains(CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO) == true,

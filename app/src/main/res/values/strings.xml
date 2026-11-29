@@ -50,7 +50,7 @@
     <string name="clipped_input">The sound clipped at the input: it was too loud for the mic, at any gain. Move the mic back or speak more softly.</string>
     <string name="clipped_gain">The mic gain pushed the sound past full scale. Lower the gain.</string>
     <string name="clipped_both">The sound clipped, at the input and through the gain: lower the gain, and move the mic back.</string>
-    <string name="timed_estimate">This phone gave no timing for the sound, so its start was placed by an estimate: it may be off from the picture by some tens of milliseconds.</string>
+    <string name="timed_estimate">This phone gave no usable timing for the sound or the picture, so their start was placed by an estimate: the sound may be off from the picture by some tens of milliseconds.</string>
     <string name="no_player">No app here plays videos</string>
 
     <!-- First run -->

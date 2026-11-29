@@ -2,6 +2,7 @@ package com.lithic.videorecorder
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -73,5 +74,34 @@ class AvTimingTest {
     @Test
     fun unknownRotationCountsAsUpright() {
         assertEquals(90, AvTiming.orientationHint(90, -1, frontFacing = false))
+    }
+
+    // The phone slept 3 hours since it started: boot time runs that far ahead of monotonic time.
+    private val mono = 50_000_000_000_000L
+    private val slept = 3 * 3_600_000_000_000L
+    private val boot = mono + slept
+
+    @Test
+    fun aMonotonicFrameNeedsNoOffset() {
+        // Captured 80 ms before it came out of the encoder, stamped on the monotonic clock.
+        assertEquals(0L, AvTiming.frameClockOffset(mono - 80_000_000L, mono, boot))
+    }
+
+    @Test
+    fun aBoottimeFrameIsMovedByTheTimeAsleep() {
+        assertEquals(slept, AvTiming.frameClockOffset(boot - 80_000_000L, mono, boot))
+    }
+
+    @Test
+    fun withoutSleepEitherClockGivesTheSameTime() {
+        val offset = AvTiming.frameClockOffset(mono - 80_000_000L, mono, mono + 2_000L)!!
+        assertEquals(mono - 80_000_000L, mono - 80_000_000L - offset)
+    }
+
+    @Test
+    fun aFrameOnNeitherClockIsUnknown() {
+        assertNull(AvTiming.frameClockOffset(12_345L, mono, boot))
+        // Nor is one from the future.
+        assertNull(AvTiming.frameClockOffset(mono + 1_000_000_000L, mono, mono))
     }
 }

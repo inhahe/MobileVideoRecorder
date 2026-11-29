@@ -3,6 +3,7 @@ package com.lithic.videorecorder
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.os.SystemClock
 import java.io.File
 import java.nio.ByteBuffer
 
@@ -15,9 +16,11 @@ import java.nio.ByteBuffer
  * So every call here is synchronized, and samples that come before the start are held (copied)
  * until it, then written in order.
  *
- * Times: the picture's first frame is time 0. [videoStartNanos] is that frame's own timestamp, on
- * the camera's clock; video samples are written at their timestamp minus it. Sound samples come
- * already counted from it ([AudioCapture] lays the sound against [videoStartNanos]).
+ * Times: the picture's first frame is time 0; video samples are written at their timestamp minus
+ * that frame's. [videoStartNanos] is when that frame was captured on `CLOCK_MONOTONIC`, the clock
+ * the sound is timed on, whichever clock the camera stamped it on ([AvTiming.frameClockOffset]).
+ * Sound samples come already counted from it ([AudioCapture] lays the sound against
+ * [videoStartNanos]).
  *
  * @param file where the MP4 goes.
  * @param orientationHint how far players should turn the picture (`AvTiming.orientationHint`).
@@ -38,12 +41,23 @@ class AvMuxer(file: File, orientationHint: Int) {
     private class Held(val video: Boolean, val data: ByteArray, val ptsUs: Long, val flags: Int)
 
     /**
-     * The first video frame's timestamp, on the camera's clock, in nanoseconds; -1 until it has
-     * been written.
+     * When the first video frame was captured, on `CLOCK_MONOTONIC` (`System.nanoTime`), in
+     * nanoseconds; -1 until it has been written.
      */
     @Volatile
     var videoStartNanos: Long = -1L
         private set
+
+    /**
+     * False when the first frame's timestamp was on no clock known here, so [videoStartNanos] is
+     * when it came out of the encoder instead: later than its capture by the encoder's delay.
+     */
+    @Volatile
+    var pictureTimedExactly = true
+        private set
+
+    /** The first video frame's own timestamp, in microseconds: the file's time 0. */
+    private var firstFrameUs = 0L
 
     /** The last video sample's time in the file, in microseconds: the video's length, about. */
     @Volatile
@@ -78,10 +92,15 @@ class AvMuxer(file: File, orientationHint: Int) {
     fun writeVideo(buffer: ByteBuffer, info: MediaCodec.BufferInfo) = synchronized(lock) {
         if (finished) return
         if (videoStartNanos < 0) {
-            videoStartNanos = info.presentationTimeUs * 1000L
+            val frameNanos = info.presentationTimeUs * 1000L
+            val monotonicNow = System.nanoTime()
+            val offset = AvTiming.frameClockOffset(frameNanos, monotonicNow, SystemClock.elapsedRealtimeNanos())
+            pictureTimedExactly = offset != null
+            firstFrameUs = info.presentationTimeUs
+            videoStartNanos = if (offset != null) frameNanos - offset else monotonicNow
             lock.notifyAll()
         }
-        val ptsUs = info.presentationTimeUs - videoStartNanos / 1000L
+        val ptsUs = info.presentationTimeUs - firstFrameUs
         videoEndUs = maxOf(videoEndUs, ptsUs)
         write(video = true, buffer, info, ptsUs)
     }

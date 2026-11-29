@@ -17,7 +17,7 @@ recorder's own capture code, and puts the two into one MP4 itself.
 | `MainActivity.kt` | The camera screen: preview, the sound's controls (input, sample rate, gain, clip lights, meter), the next name, Record/Stop, first-run permissions and folder. Owns the `CameraController` and the `VideoRecording` in progress. |
 | `SettingsActivity.kt` | The defaults, as rows built in code; offers only what this phone's camera and encoders can do (`CameraCatalog`, `SampleRateSupport`). |
 | `Settings.kt` | SharedPreferences: picture (lens, size, fps, bitrate, stabilization), sound (rate, channels, AAC bitrate, gain, input, processing, WAV), files (folder, name pattern, next name, recent names). `audioSpec()` snaps the rate to what the AAC encoder really does. |
-| `CameraCatalog.kt` | Each camera's characteristics: sizes the camera streams *and* the H.264 encoder takes, fixed fps ranges and the stream's top rate per size, preview sizes, stabilization, continuous video focus, and whether its timestamps are on `CLOCK_BOOTTIME` (`SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME`). `PictureFormat.resolve` snaps the settings to it. |
+| `CameraCatalog.kt` | Each camera's characteristics: sizes the camera streams *and* the H.264 encoder takes, fixed fps ranges and the stream's top rate per size, preview sizes, stabilization, continuous video focus. `PictureFormat.resolve` snaps the settings to it. |
 | `CameraController.kt` | Camera2 on its own thread: a session with the preview alone while idle, with the preview and the encoder's input surface while recording (a new session each time); requests use `TEMPLATE_RECORD` with the fps fixed (`AE_TARGET_FPS_RANGE` fps..fps), continuous video focus, stabilization as set, and AE/AWB lock plus an AF trigger for **Lock AE/AF** (re-sent when the session is recreated). |
 | `VideoRecording.kt` | One take: starts the sound first, then the encoder and the camera's drawing into it; on stop, stops the camera's drawing (waiting for the session switch), ends the encoder, the sound, the muxer. Keeps what was recorded after an error; deletes a file with no picture. |
 | `VideoEncoder.kt` | `MediaCodec` H.264 with an input surface (keyframe every second, no B-frames asked for); a drain thread moves frames into the muxer. Each encoded frame's `presentationTimeUs` is the camera's timestamp for it. |
@@ -29,11 +29,20 @@ recorder's own capture code, and puts the two into one MP4 itself.
 
 ## Sync: the picture and the sound on one clock
 
-Each video frame carries the camera's sensor timestamp, which the encoder keeps as its
-`presentationTimeUs`. The camera says which clock that is: `CLOCK_BOOTTIME`
-(`SystemClock.elapsedRealtimeNanos`) for `SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME`, otherwise in
-practice `CLOCK_MONOTONIC`. `AudioRecord.getTimestamp` gives a captured frame's time in either
-timebase; the sound uses the camera's.
+Everything is timed on `CLOCK_MONOTONIC` (`System.nanoTime`). Each video frame carries a camera
+timestamp, which the encoder keeps as its `presentationTimeUs`; `AudioRecord.getTimestamp` gives a
+captured sound frame's time in `TIMEBASE_MONOTONIC`.
+
+- The frames' clock is read off the first frame (`AvTiming.frameClockOffset`), not taken from
+  `SENSOR_INFO_TIMESTAMP_SOURCE`: a camera whose source is `REALTIME` (`CLOCK_BOOTTIME`) still
+  hands a video encoder frames on the monotonic clock (Android does that for encoder surfaces;
+  `OutputConfiguration.TIMESTAMP_BASE_DEFAULT` documents it from API 33), but not every device
+  need. The first frame was captured a moment ago, so its timestamp is near its own clock's
+  present; the two clocks differ by all the time the phone has slept since it started. A frame
+  near neither is placed at when it came out of the encoder, and the report says the timing was
+  estimated.
+- Should the sound still come out more than the hold (10 s) from the picture, the clocks don't
+  match: capture fails with that message, rather than padding the track with that much silence.
 
 - The sound starts first (`AudioRecord` running before the camera draws into the encoder), and is
   held, at most 10 s of it, until the first video frame reaches the muxer, which sets

@@ -21,8 +21,8 @@ import kotlin.math.min
  * sound another way, which some USB mics give nothing to.
  *
  * The sound is laid against the picture by time: `AudioRecord.getTimestamp` says when the frames
- * were captured, on the camera's clock ([bootTime]), and the sound is held until the picture's
- * first frame exists ([AvMuxer.videoStartNanos]); then whatever came before that frame is
+ * were captured, on `CLOCK_MONOTONIC`, and the sound is held until the picture's first frame
+ * exists ([AvMuxer.videoStartNanos], on the same clock); then whatever came before that frame is
  * dropped, or silence put first if the sound started after it, so that the file's time 0 is the
  * same moment in both. From there it is encoded to AAC into the MP4, and, if [wavFile] is given,
  * written to that WAV as well, from the same moment.
@@ -30,7 +30,6 @@ import kotlin.math.min
  * @param spec the sound's format: AAC at a rate the device's encoder really does.
  * @param initialInput the input to record from, null for Android's choice ("Automatic").
  * @param audioSource the `MediaRecorder.AudioSource` ([CaptureSource]).
- * @param bootTime time the sound on `CLOCK_BOOTTIME` (the camera's timestamps are), not `CLOCK_MONOTONIC`.
  */
 class AudioCapture(
     private val spec: AudioFormatSpec,
@@ -40,7 +39,6 @@ class AudioCapture(
     initialGainDb: Int,
     initialInput: AudioDeviceInfo?,
     private val audioSource: Int,
-    private val bootTime: Boolean,
 ) {
     /** Cached linear multiplier so the capture loop never does a pow() per buffer. */
     @Volatile private var gainLinear: Float = Gain.linear(initialGainDb)
@@ -184,7 +182,6 @@ class AudioCapture(
     private inner class Aligner(private val ar: AudioRecord) {
         private val clock = AudioClock(spec.sampleRate)
         private val stamp = AudioTimestamp()
-        private val timebase = if (bootTime) AudioTimestamp.TIMEBASE_BOOTTIME else AudioTimestamp.TIMEBASE_MONOTONIC
         private val held = ArrayDeque<Chunk>()
         private var heldBytes = 0L
         private var framesRead = 0L
@@ -217,15 +214,14 @@ class AudioCapture(
          */
         private fun anchor() {
             val ok = try {
-                ar.getTimestamp(stamp, timebase) == AudioRecord.SUCCESS && stamp.nanoTime > 0
+                ar.getTimestamp(stamp, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS && stamp.nanoTime > 0
             } catch (_: Throwable) {
                 false
             }
             if (ok) {
                 clock.anchor(stamp.framePosition, stamp.nanoTime)
             } else if (framesRead >= spec.sampleRate) {
-                val now = if (bootTime) SystemClock.elapsedRealtimeNanos() else System.nanoTime()
-                clock.anchor(framesRead, now)
+                clock.anchor(framesRead, System.nanoTime())
                 timedExactly = false
             }
         }
@@ -233,6 +229,11 @@ class AudioCapture(
         private fun align(videoStartNanos: Long) {
             val first = held.first()
             val a = AvTiming.alignStart(clock.timeOf(first.startFrame), videoStartNanos, spec.sampleRate)
+            // The sound starts before the picture and is held at most MAX_HOLD_SECONDS, so the two
+            // can be no further apart than that. More means their clocks don't match: say so,
+            // rather than fill the track with hours of silence.
+            val apart = maxOf(a.padFrames, a.dropFrames) / spec.sampleRate
+            check(apart <= MAX_HOLD_SECONDS) { "The sound's and the picture's clocks are $apart s apart" }
             if (a.padFrames > 0) feedSilence(a.padFrames)
             dropBytes = a.dropFrames * frameBytes
             aligned = true
