@@ -105,6 +105,25 @@ class MuxCoreTest {
     }
 
     @Test
+    fun aFileThatCantBeOpenedIsTriedOnce() {
+        var attempts = 0
+        val failing = MuxCore<String>(
+            openPart = { _ -> attempts++; throw java.io.IOException("EPERM") },
+            frameUs = frameUs,
+        )
+        failing.setVideoFormat("v")
+        failing.setAudioFormat("a")
+        failing.writeVideo(data(), 0, keyFrame = true)
+        val first = runCatching { failing.writeAudio(data(), 0) }.exceptionOrNull()
+        assertTrue(first is java.io.IOException)
+        // Every later sample, and the finish, says the same without making another file.
+        assertTrue(runCatching { failing.writeVideo(data(), 33_333, keyFrame = false) }.exceptionOrNull() === first)
+        assertTrue(runCatching { failing.finish() }.exceptionOrNull() === first)
+        assertEquals(1, attempts)
+        assertEquals(0, failing.parts)
+    }
+
+    @Test
     fun aTakeWithNoPictureOpensNoFile() {
         core.setVideoFormat("v")
         assertFalse(core.finish())

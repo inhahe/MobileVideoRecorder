@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.SystemClock
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 
 /**
@@ -23,7 +24,7 @@ import java.nio.ByteBuffer
  * A take longer than one file can hold here ([fileSizeLimit]) goes on in `<name>_part2.mp4`,
  * `_part3`, ..., from a keyframe: [files] lists them.
  *
- * @param file where the MP4 goes; created when the first samples are ready to be written.
+ * @param file where the MP4 goes: made by [checkWritable], written once the first samples are ready.
  * @param orientationHint how far players should turn the picture (`AvTiming.orientationHint`).
  * @param fps the picture's frame rate: the last frame lasts one frame's time.
  */
@@ -31,15 +32,19 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
 
     private val lock = Object()
     private val frameUs = 1_000_000L / fps
-    private val written = ArrayList<File>()
+    /** The file chosen for each part number, from 0: made, or about to be. */
+    private val partFiles = ArrayList<File>()
     private val core = MuxCore(
-        openPart = { n -> partFile(n).let { f -> MediaMuxerPart(f, orientationHint).also { written.add(f) } } },
+        openPart = { n -> MediaMuxerPart(partFile(n), orientationHint) },
         frameUs = frameUs,
         partLimitBytes = fileSizeLimit(file.absoluteFile.parentFile ?: file),
     )
 
     /** The files the take has been written to, in order: [file], then any parts after it. */
-    val files: List<File> get() = synchronized(lock) { written.toList() }
+    val files: List<File> get() = synchronized(lock) { partFiles.take(core.parts) }
+
+    /** Every file this take has made, written to or not: what a take that came to nothing leaves. */
+    val madeFiles: List<File> get() = synchronized(lock) { (listOf(file) + partFiles).distinct() }
 
     /**
      * When the first video frame was captured, on `CLOCK_MONOTONIC` (`System.nanoTime`), in
@@ -122,7 +127,23 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
      * stops the muxer, which writes the MP4's index (without it nothing in the file would play).
      * Returns whether the file holds any video. Calls after the first do nothing.
      */
-    fun finish(): Boolean = synchronized(lock) { core.finish() }
+    fun finish(): Boolean = synchronized(lock) {
+        try {
+            core.finish()
+        } finally {
+            // A part that was made but couldn't be started holds nothing.
+            partFiles.drop(core.parts).forEach { it.delete() }
+        }
+    }
+
+    /**
+     * Makes [file] now, so a folder the MP4 can't be made in fails the start of the take, not a
+     * moment into it, when the first samples are ready ([MediaMuxer] makes it again then).
+     */
+    fun checkWritable() {
+        file.absoluteFile.parentFile?.mkdirs()
+        if (!file.exists() && !file.createNewFile()) throw IOException("Can't make ${file.name}")
+    }
 
     private fun isSample(info: MediaCodec.BufferInfo) =
         info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
@@ -135,9 +156,20 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
         return buffer
     }
 
-    /** File number [n] of the take (from 0): [file], then `<name>_part<n+1>.mp4`, never one that exists. */
-    private fun partFile(n: Int): File =
-        if (n == 0) file else StorageUtil.uniqueFile(file.absoluteFile.parentFile ?: file, "${file.nameWithoutExtension}_part${n + 1}", "mp4")
+    /**
+     * File number [n] of the take (from 0): [file], then `<name>_part<n+1>.mp4`, never one that
+     * exists; the same file each time [n] is asked for.
+     */
+    private fun partFile(n: Int): File {
+        while (partFiles.size <= n) {
+            val k = partFiles.size
+            partFiles.add(
+                if (k == 0) file
+                else StorageUtil.uniqueFile(file.absoluteFile.parentFile ?: file, "${file.nameWithoutExtension}_part${k + 1}", "mp4")
+            )
+        }
+        return partFiles[n]
+    }
 
     companion object {
         /**

@@ -80,6 +80,12 @@ class MuxCore<F>(
     /** What went wrong ending a file mid-take; thrown by [finish]. */
     private var partError: Throwable? = null
 
+    /**
+     * Why the first file couldn't be opened: thrown again by whatever would open it, rather than
+     * making a new attempt (and a new file) for every sample after.
+     */
+    private var openFailure: Throwable? = null
+
     /** The latest picture sample's time; -1 before the first. */
     var videoEndUs = -1L
         private set
@@ -180,7 +186,13 @@ class MuxCore<F>(
             audioEnded = true
         }
         if (!withAudio) heldAudio.clear()
-        val p = open(startUs = 0L, video)
+        openFailure?.let { throw it }
+        val p = try {
+            open(startUs = 0L, video)
+        } catch (t: Throwable) {
+            openFailure = t
+            throw t
+        }
         current = p
         for (s in heldVideo) p.write(p.videoTrack, ByteBuffer.wrap(s.data), s.ptsUs, s.keyFrame)
         heldVideo.clear()

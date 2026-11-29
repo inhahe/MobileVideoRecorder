@@ -74,13 +74,14 @@ class VideoRecording(
     var onFailed: (() -> Unit)? = null
 
     /**
-     * Starts the sound, the encoder and the camera's drawing into it. Throws if the sound or the
-     * encoder can't start (nothing is kept then); [onCameraFailed] runs (on the camera's thread)
+     * Starts the sound, the encoder and the camera's drawing into it. Throws if the MP4 can't be
+     * made, or the sound or the encoder can't start (nothing is kept then); [onCameraFailed] runs (on the camera's thread)
      * if the camera can't record.
      */
     fun start(onCameraFailed: (String) -> Unit) {
         audio.onCaptureFailed = { onFailed?.invoke() }
         val encoder = try {
+            muxer.checkWritable()
             audio.start()
             VideoEncoder(format.size, format.fps, format.bitrateMbps, muxer).also { v ->
                 video = v
@@ -110,12 +111,12 @@ class VideoRecording(
             muxer.finish()
         } catch (t: Throwable) {
             // A file whose index couldn't be written can still be repaired; a deleted one can't.
-            // Only a take with no picture in it at all goes.
+            // Only a take with no file started at all goes.
             errors.add(t)
-            muxer.hasVideo
+            muxer.files.isNotEmpty()
         }
         if (!kept) {
-            muxer.files.forEach { it.delete() }
+            muxer.madeFiles.forEach { it.delete() }
             wavFile?.delete()
         }
         return Report(
@@ -133,7 +134,7 @@ class VideoRecording(
         try { video?.finish() } catch (_: Throwable) {}
         try { audio.stop(pictureEndUs = -1L) } catch (_: Throwable) {}
         try { muxer.finish() } catch (_: Throwable) {}
-        muxer.files.forEach { it.delete() }
+        muxer.madeFiles.forEach { it.delete() }
         wavFile?.delete()
     }
 }
