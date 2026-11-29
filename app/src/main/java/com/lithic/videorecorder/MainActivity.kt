@@ -114,13 +114,7 @@ class MainActivity : AppCompatActivity() {
         binding.inputRow.setOnClickListener { showInputPicker() }
         binding.soundValue.setOnClickListener { showRatePicker() }
         binding.nameValue.setOnClickListener { if (recording == null) showNameDialog() }
-        binding.storageNote.setOnClickListener {
-            try {
-                allFilesAccessLauncher.launch(PermissionUtil.allFilesAccessIntent(this))
-            } catch (_: ActivityNotFoundException) {
-                startActivity(PermissionUtil.appDetailsIntent(this))
-            }
-        }
+        binding.storageNote.setOnClickListener { openAllFilesAccess() }
         binding.preview.setOnClickListener {
             // The panel covers the lower part of the picture: tap to see all of it while framing.
             binding.panel.visibility = if (binding.panel.visibility == View.VISIBLE) View.INVISIBLE else View.VISIBLE
@@ -163,12 +157,21 @@ class MainActivity : AppCompatActivity() {
         audioManager().registerAudioDeviceCallback(deviceCallback, handler)
         orientationListener.enable()
         handler.post(timerTick)
+        permissionsAsked = false
         if (binding.preview.isAvailable) openCamera()
     }
 
     override fun onResume() {
         super.onResume()
-        if (!settings.firstRunComplete || !hasCapturePermissions()) showWelcome()
+        when {
+            !settings.firstRunComplete -> showWelcome()
+            // Once each time the screen comes into view: a request Android denies by itself (the
+            // user denied it for good) resumes the screen, which must not ask again, for ever.
+            !hasCapturePermissions() && !permissionsAsked -> {
+                permissionsAsked = true
+                requestNeededPermissions()
+            }
+        }
         refreshUi()
     }
 
@@ -679,15 +682,18 @@ class MainActivity : AppCompatActivity() {
 
     // --- first run and permissions ---------------------------------------------
 
+    /**
+     * Whether the first-run flow has begun on this screen. It goes on through its own dialogs and
+     * results; the resume each permission result brings must not start it again on top.
+     */
     private var welcomeShown = false
+
+    /** Whether the camera and microphone have been asked for since the screen last came into view. */
+    private var permissionsAsked = false
 
     private fun showWelcome() {
         if (welcomeShown) return
         welcomeShown = true
-        if (settings.firstRunComplete) {
-            requestNeededPermissions()
-            return
-        }
         AlertDialog.Builder(this)
             .setTitle(R.string.welcome_title)
             .setMessage(R.string.welcome_message)
@@ -702,7 +708,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun afterRuntimePermissionResult() {
-        welcomeShown = false
         if (!hasCapturePermissions()) {
             Toast.makeText(this, R.string.permissions_needed, Toast.LENGTH_LONG).show()
             return
@@ -712,14 +717,21 @@ class MainActivity : AppCompatActivity() {
             AlertDialog.Builder(this)
                 .setTitle(R.string.all_files_title)
                 .setMessage(R.string.all_files_message)
-                .setPositiveButton(R.string.open_settings) { _, _ ->
-                    allFilesAccessLauncher.launch(PermissionUtil.allFilesAccessIntent(this))
-                }
+                .setPositiveButton(R.string.open_settings) { _, _ -> openAllFilesAccess() }
                 .setNegativeButton(R.string.later) { _, _ -> maybeAskForDirectory() }
                 .show()
             return
         }
         maybeAskForDirectory()
+    }
+
+    /** The "All files access" screen, or App info where a build has none (some TVs and cars). */
+    private fun openAllFilesAccess() {
+        try {
+            allFilesAccessLauncher.launch(PermissionUtil.allFilesAccessIntent(this))
+        } catch (_: ActivityNotFoundException) {
+            startActivity(PermissionUtil.appDetailsIntent(this))
+        }
     }
 
     private fun maybeAskForDirectory() {
