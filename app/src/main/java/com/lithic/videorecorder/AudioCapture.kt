@@ -186,7 +186,8 @@ class AudioCapture(
             try {
                 // The capture thread has ended: what it held back goes in now.
                 aligner?.flush()
-                if (aac?.finish() == false) muxer.noAudio()
+                aligner?.aacFailure?.let { keep(it) }
+                if (aac?.finish() != true) muxer.noAudio()
             } catch (t: Throwable) {
                 keep(t)
                 // No sound will come: the file goes on without it, which may fail in its turn.
@@ -269,6 +270,8 @@ class AudioCapture(
             if (aligned) {
                 gap?.let { correct(it) }
                 delay.add(startFrame, buffer.copyOf(read))
+                // The video has no sound any more: end the take, as any capture failure does.
+                aacFailure?.let { throw it }
                 return
             }
             held.addLast(Chunk(startFrame, buffer.copyOf(read)))
@@ -354,9 +357,25 @@ class AudioCapture(
             put(data, off, len)
         }
 
+        /** Why the AAC track failed, if it did: the WAV goes on regardless. */
+        var aacFailure: Throwable? = null
+            private set
+
+        /**
+         * Sound into the WAV, then the AAC track. The WAV first, and a failing encoder dropped, not
+         * thrown: the WAV is the copy that outlives the video's sound, and at the end it must get
+         * all the sound held back, whatever the encoder did with it.
+         */
         private fun put(data: ByteArray, offset: Int, length: Int) {
-            aac?.encode(data, offset, length)
             wav?.write(data, offset, length)
+            val track = aac ?: return
+            try {
+                track.encode(data, offset, length)
+            } catch (t: Throwable) {
+                aacFailure = t
+                track.release()
+                aac = null
+            }
         }
     }
 
