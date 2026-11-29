@@ -21,21 +21,23 @@ class SoundClockTest {
         assertFalse(clock.anchored)
         clock.observe(delivered = 4_800, nanos = t0)
         assertTrue(clock.anchored)
-        assertEquals(t0, clock.timeOfDelivered(4_800))
-        assertEquals(t0 - 100_000_000L, clock.timeOfDelivered(0)) // 4800 frames = 0.1 s earlier
-        assertEquals(t0 + second, clock.timeOfDelivered(52_800))
+        // The frame captured 0.1 s before the reading's is 4800 frames before it: frame 0.
+        assertEquals(0L, clock.start(t0 - 100_000_000L))
+        assertEquals(100_000L, clock.fileUsAt(t0))
+        assertEquals(1_100_000L, clock.fileUsAt(t0 + second))
     }
 
     @Test
     fun keepsAnHourInRange() {
         val clock = SoundClock(96_000)
         clock.observe(0, t0)
-        assertEquals(t0 + 3_600 * second, clock.timeOfDelivered(96_000L * 3_600))
+        clock.start(t0)
+        assertEquals(3_600_000_000L, clock.fileUsAt(t0 + 3_600 * second))
     }
 
     @Test(expected = IllegalStateException::class)
     fun refusesUseBeforeAReading() {
-        SoundClock(rate).timeOfDelivered(0)
+        SoundClock(rate).start(t0)
     }
 
     @Test
@@ -118,9 +120,8 @@ class SoundClockTest {
         val (atS, frames) = corrections.single()
         assertTrue("found at $atS s", atS in 10.0..11.5)
         assertTrue("$frames frames", abs(frames - 7_200) <= 48) // within a millisecond
-        // And the sound after it is timed as captured: delivered frame d is capture frame d + gap.
-        val delivered = 20L * rate - 7_200
-        assertTrue(abs(clock.timeOfDelivered(delivered) - (t0 + 20 * second)) < 1_000_000L)
+        // The line through the readings is the same after the gap: the picture keeps its place.
+        assertTrue(abs(clock.fileUsAt(t0 + 20 * second)!! - 20_000_000L) < 1_000)
     }
 
     @Test
@@ -139,7 +140,8 @@ class SoundClockTest {
         val clock = SoundClock(rate)
         clock.observe(0, t0 + 40_000_000L) // 40 ms off
         assertTrue(feed(clock, 0.02, 1.5).isEmpty())
-        assertTrue(abs(clock.timeOfDelivered(0) - t0) < 1_000_000L)
+        // Frame 0 was captured at t0, not 40 ms later.
+        assertTrue(abs(clock.start(t0)) <= 48)
     }
 
     @Test

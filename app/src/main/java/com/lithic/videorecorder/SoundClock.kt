@@ -83,13 +83,6 @@ class SoundClock(private val sampleRate: Int) {
         return closeWindow(y)
     }
 
-    /** When delivered frame [delivered] was captured, on the readings' clock. */
-    @Synchronized
-    fun timeOfDelivered(delivered: Long): Long {
-        check(n > 0) { "SoundClock used before its first reading" }
-        return originNanos + predict((delivered + correction - originFrames).toDouble()).roundToLong()
-    }
-
     /**
      * Makes the moment [videoStartNanos] the file's time 0. Returns the delivered position
      * captured then (it may be before the first frame delivered, or after the last).

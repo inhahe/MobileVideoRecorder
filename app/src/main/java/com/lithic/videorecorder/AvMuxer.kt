@@ -72,10 +72,8 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
     @Volatile
     var soundClock: SoundClock? = null
 
-    /** The last video sample's time in the file, in microseconds: the video's length, about. */
-    @Volatile
-    var videoEndUs: Long = 0L
-        private set
+    /** The last video sample's time in the take, in microseconds: the video's length, about. */
+    val videoEndUs: Long get() = synchronized(lock) { maxOf(0L, core.videoEndUs) }
 
     /** Whether any video sample has been written (or held): whether the file will hold anything. */
     val hasVideo: Boolean get() = videoStartNanos >= 0
@@ -93,7 +91,10 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
     /** The sound will have no samples after all: start with the picture alone rather than wait. */
     fun noAudio() = synchronized(lock) { core.noAudio() }
 
-    /** Writes an encoded video sample whose `presentationTimeUs` is its camera timestamp. */
+    /**
+     * Writes an encoded video sample whose `presentationTimeUs` is its camera timestamp. An encoder's
+     * codec config and empty buffers aren't samples, and are passed over.
+     */
     fun writeVideo(buffer: ByteBuffer, info: MediaCodec.BufferInfo) = synchronized(lock) {
         if (!isSample(info)) return
         val frameNanos = info.presentationTimeUs * 1000L
@@ -113,13 +114,17 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
         // the order regardless, since one step back would end the picture.
         val ptsUs = maxOf(mappedUs, lastVideoPtsUs + 1)
         lastVideoPtsUs = ptsUs
-        videoEndUs = maxOf(videoEndUs, ptsUs)
         core.writeVideo(sample(buffer, info), ptsUs, info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0)
     }
 
-    /** Writes an encoded sound sample whose `presentationTimeUs` already counts from the video's start. */
-    fun writeAudio(buffer: ByteBuffer, info: MediaCodec.BufferInfo) = synchronized(lock) {
-        if (isSample(info)) core.writeAudio(sample(buffer, info), info.presentationTimeUs)
+    /**
+     * Writes an encoded sound sample whose `presentationTimeUs` already counts from the video's
+     * start. Returns whether it was a sample (an encoder's codec config and empty buffers aren't).
+     */
+    fun writeAudio(buffer: ByteBuffer, info: MediaCodec.BufferInfo): Boolean = synchronized(lock) {
+        if (!isSample(info)) return false
+        core.writeAudio(sample(buffer, info), info.presentationTimeUs)
+        true
     }
 
     /**

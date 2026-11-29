@@ -435,10 +435,7 @@ private class AacTrack(private val spec: AudioFormatSpec, private val muxer: AvM
                 index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> muxer.setAudioFormat(c.outputFormat)
                 index >= 0 -> {
                     val buffer = c.getOutputBuffer(index)
-                    if (buffer != null && info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
-                        muxer.writeAudio(buffer, info)
-                        samplesWritten++
-                    }
+                    if (buffer != null && muxer.writeAudio(buffer, info)) samplesWritten++
                     c.releaseOutputBuffer(index, false)
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
                         sawOutputEos = true

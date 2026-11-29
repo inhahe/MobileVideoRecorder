@@ -103,9 +103,7 @@ class VideoEncoder(size: VideoSize, fps: Int, bitrateMbps: Int, private val muxe
                 index >= 0 -> {
                     quietSince = 0L
                     val buffer = codec.getOutputBuffer(index)
-                    if (buffer != null && info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
-                        muxer.writeVideo(buffer, info)
-                    }
+                    if (buffer != null) muxer.writeVideo(buffer, info)
                     codec.releaseOutputBuffer(index, false)
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
                 }

@@ -53,7 +53,8 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun refresh() = refreshers.forEach { it() }
 
-    private fun camera(): CameraInfo? = CameraCatalog.forFacing(this, settings.lensFacing)
+    /** The picture the settings come to on this phone: its camera, and the size, rate and bitrate snapped to it. */
+    private fun picture(): PictureFormat? = PictureFormat.resolve(this, settings)
 
     private fun build() {
         section(R.string.section_picture)
@@ -66,28 +67,23 @@ class SettingsActivity : AppCompatActivity() {
                 getString(if (it == CameraCharacteristics.LENS_FACING_FRONT) R.string.camera_front else R.string.camera_back)
             }, facings.indexOf(settings.lensFacing)) { settings.lensFacing = facings[it] }
         }
-        row(R.string.setting_size, { camera()?.snapSize(settings.videoSize)?.label.orEmpty() }) {
-            val cam = camera() ?: return@row
-            val sizes = cam.videoSizes
-            choose(R.string.setting_size, sizes.map { it.label }, sizes.indexOf(cam.snapSize(settings.videoSize))) {
+        row(R.string.setting_size, { picture()?.size?.label.orEmpty() }) {
+            val p = picture() ?: return@row
+            val sizes = p.camera.videoSizes
+            choose(R.string.setting_size, sizes.map { it.label }, sizes.indexOf(p.size)) {
                 settings.videoSize = sizes[it]
             }
         }
-        row(R.string.setting_fps, {
-            camera()?.let { cam -> VideoFormats.fpsLabel(cam.snapFps(cam.snapSize(settings.videoSize), settings.fps)) }.orEmpty()
-        }) {
-            val cam = camera() ?: return@row
-            val size = cam.snapSize(settings.videoSize)
-            val choices = cam.fpsChoices(size)
-            choose(R.string.setting_fps, choices.map { VideoFormats.fpsLabel(it) }, choices.indexOf(cam.snapFps(size, settings.fps))) {
+        row(R.string.setting_fps, { picture()?.let { VideoFormats.fpsLabel(it.fps) }.orEmpty() }) {
+            val p = picture() ?: return@row
+            val choices = p.camera.fpsChoices(p.size)
+            choose(R.string.setting_fps, choices.map { VideoFormats.fpsLabel(it) }, choices.indexOf(p.fps)) {
                 settings.fps = choices[it]
             }
         }
         row(R.string.setting_video_bitrate, { videoBitrateLabel() }) {
-            val cam = camera() ?: return@row
-            val size = cam.snapSize(settings.videoSize)
-            val fps = cam.snapFps(size, settings.fps)
-            val default = getString(R.string.bitrate_default, VideoFormats.bitrateLabel(VideoFormats.defaultBitrateMbps(size, fps)))
+            val p = picture() ?: return@row
+            val default = getString(R.string.bitrate_default, VideoFormats.bitrateLabel(VideoFormats.defaultBitrateMbps(p.size, p.fps)))
             val values = listOf(0) + VideoFormats.BITRATES_MBPS
             val labels = listOf(default) + VideoFormats.BITRATES_MBPS.map { VideoFormats.bitrateLabel(it) }
             choose(R.string.setting_video_bitrate, labels, values.indexOf(settings.videoBitrateMbps)) {
@@ -95,10 +91,10 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
         row(R.string.setting_stabilization, {
-            if (camera()?.stabilizationAvailable != true) getString(R.string.stabilization_unavailable)
+            if (picture()?.camera?.stabilizationAvailable != true) getString(R.string.stabilization_unavailable)
             else getString(if (settings.stabilization) R.string.on else R.string.off)
         }) {
-            if (camera()?.stabilizationAvailable == true) {
+            if (picture()?.camera?.stabilizationAvailable == true) {
                 settings.stabilization = !settings.stabilization
                 refresh()
             }
@@ -150,11 +146,9 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun videoBitrateLabel(): String {
-        val cam = camera() ?: return ""
-        val size = cam.snapSize(settings.videoSize)
-        val fps = cam.snapFps(size, settings.fps)
+        val p = picture() ?: return ""
         return if (settings.videoBitrateMbps > 0) VideoFormats.bitrateLabel(settings.videoBitrateMbps)
-        else getString(R.string.bitrate_default, VideoFormats.bitrateLabel(VideoFormats.defaultBitrateMbps(size, fps)))
+        else getString(R.string.bitrate_default, VideoFormats.bitrateLabel(VideoFormats.defaultBitrateMbps(p.size, p.fps)))
     }
 
     private fun processingLabel(source: CaptureSource): String = when {

@@ -653,8 +653,8 @@ class MainActivity : AppCompatActivity() {
     /** About how fast a take in [f], with the sound as set, fills the storage. */
     private fun bytesPerSecond(f: PictureFormat): Long {
         val spec = settings.audioSpec()
-        val wavBytes = if (settings.saveWav) spec.sampleRate.toLong() * spec.channels * 2 else 0L
-        return f.bitrateMbps * 1_000_000L / 8 + spec.bitrateKbps * 1000L / 8 + wavBytes
+        val wavBytes = if (settings.saveWav) spec.copy(format = AudioFormat.WAV).bytesPerSecond() else 0L
+        return f.bitrateMbps * 1_000_000L / 8 + spec.bytesPerSecond() + wavBytes
     }
 
     /**
