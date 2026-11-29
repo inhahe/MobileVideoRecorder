@@ -6,9 +6,6 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.media.MediaCodec
-import android.media.MediaCodecInfo
-import android.media.MediaCodecList
-import android.media.MediaFormat
 
 /**
  * One camera and what it can record, from its characteristics: the sizes and frame rates offered
@@ -50,30 +47,18 @@ class CameraInfo(
 
 object CameraCatalog {
 
-    private const val AVC = MediaFormat.MIMETYPE_VIDEO_AVC
+    private val supported = HashMap<Pair<VideoSize, Int?>, Boolean>()
 
-    /** The H.264 encoders' capabilities, read once. */
-    private val avcCapabilities: List<MediaCodecInfo.VideoCapabilities> by lazy {
+    /**
+     * Whether an H.264 encoder records [size] (at [fps], when given): the one [AvcEncoder.pick]s,
+     * which is the one that will. Permissive if the codec list can't be read.
+     */
+    @Synchronized
+    fun encoderSupports(size: VideoSize, fps: Int? = null): Boolean = supported.getOrPut(size to fps) {
         try {
-            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
-                .filter { info -> info.isEncoder && info.supportedTypes.any { it.equals(AVC, ignoreCase = true) } }
-                .mapNotNull { info -> runCatching { info.getCapabilitiesForType(AVC).videoCapabilities }.getOrNull() }
+            AvcEncoder.pick(size, fps) != null
         } catch (_: Throwable) {
-            emptyList()
-        }
-    }
-
-    /** Whether some H.264 encoder records [size] (at [fps], when given). Permissive if the probe fails. */
-    fun encoderSupports(size: VideoSize, fps: Int? = null): Boolean {
-        val caps = avcCapabilities
-        if (caps.isEmpty()) return true
-        return caps.any {
-            try {
-                if (fps == null) it.isSizeSupported(size.width, size.height)
-                else it.areSizeAndRateSupported(size.width, size.height, fps.toDouble())
-            } catch (_: Throwable) {
-                true
-            }
+            true
         }
     }
 

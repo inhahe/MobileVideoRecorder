@@ -2,6 +2,7 @@ package com.lithic.videorecorder
 
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.view.Surface
 import kotlin.concurrent.thread
@@ -31,14 +32,19 @@ class VideoEncoder(size: VideoSize, fps: Int, bitrateMbps: Int, private val muxe
     @Volatile private var ending = false
 
     init {
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, size.width, size.height).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+        val format = AvcEncoder.format(size, fps).apply {
             setInteger(MediaFormat.KEY_BIT_RATE, bitrateMbps * 1_000_000)
-            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             // A keyframe every second: cuts and seeks in an editor land near where they are asked to.
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
-        codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        // The encoder whose abilities decided what Settings offers (CameraCatalog), not merely the
+        // first H.264 encoder listed, which may not take this size or frame rate.
+        val name = try {
+            AvcEncoder.pick(size, fps)
+        } catch (_: Throwable) {
+            null
+        }
+        codec = if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         try {
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             inputSurface = codec.createInputSurface()
@@ -112,4 +118,19 @@ class VideoEncoder(size: VideoSize, fps: Int, bitrateMbps: Int, private val muxe
         private const val EOS_GRACE_MS = 2_000L
         private const val FINISH_TIMEOUT_MS = 10_000L
     }
+}
+
+/** Which H.264 encoder records the picture: the one Android picks for its size and frame rate. */
+object AvcEncoder {
+
+    /** What the encoder is asked to take: [size] at [fps] (null: any rate), drawn on a surface. */
+    fun format(size: VideoSize, fps: Int?): MediaFormat =
+        MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, size.width, size.height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            if (fps != null) setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+        }
+
+    /** The name of the encoder that records [size] at [fps]; null if none does. Throws if the list can't be read. */
+    fun pick(size: VideoSize, fps: Int?): String? =
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(format(size, fps))
 }
