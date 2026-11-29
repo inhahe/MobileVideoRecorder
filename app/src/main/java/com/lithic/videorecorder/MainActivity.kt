@@ -163,6 +163,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Measured once per encoder and format, ahead of Record, which would otherwise wait for it.
+        val spec = settings.audioSpec()
+        thread(name = "aac-priming") { aacPrimingFrames(spec) }
         when {
             !settings.firstRunComplete -> showWelcome()
             // Once each time the screen comes into view: a request Android denies by itself (the
@@ -459,9 +462,10 @@ class MainActivity : AppCompatActivity() {
         wavFile?.parentFile?.mkdirs()
         val audioSource = CaptureSource.androidSource(settings.captureSource, CaptureSource.unprocessedSupported(this))
         val hint = AvTiming.orientationHint(f.camera.sensorOrientation, deviceRotation, f.camera.frontFacing)
+        val spec = settings.audioSpec()
         val rec = try {
             VideoRecording(
-                camera, f, settings.audioSpec(), file, wavFile, analyzer, settings.gainDb, input, audioSource, hint,
+                camera, f, spec, file, wavFile, analyzer, settings.gainDb, input, audioSource, hint, aacPrimingFrames(spec),
             ).also { r ->
                 // What failed comes back in the report, from the part that failed.
                 r.onFailed = { runOnUiThread { if (recording === r) stopRecording() } }
@@ -653,6 +657,21 @@ class MainActivity : AppCompatActivity() {
         refreshRecordingState()
         refreshRouting()
     }
+
+    /**
+     * How late this phone's AAC encoder puts out its sound in [spec] ([AacPriming]): measured the
+     * first time, then remembered. 0 when it can't be measured, as if there were none.
+     */
+    private fun aacPrimingFrames(spec: AudioFormatSpec): Int = synchronized(primingLock) {
+        val format = aacFormat(spec)
+        val encoder = aacEncoderName(format) ?: return 0
+        settings.aacPriming(encoder, spec)?.let { return it }
+        val measured = AacPriming.measure(encoder, format, spec.sampleRate, spec.channels) ?: return 0
+        settings.setAacPriming(encoder, spec, measured)
+        measured
+    }
+
+    private val primingLock = Any()
 
     /** About how fast a take in [f], with the sound as set, fills the storage. */
     private fun bytesPerSecond(f: PictureFormat): Long {

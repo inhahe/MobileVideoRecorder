@@ -7,8 +7,6 @@ import android.media.AudioRecord
 import android.media.AudioRouting
 import android.media.AudioTimestamp
 import android.media.MediaCodec
-import android.media.MediaCodecInfo
-import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.SystemClock
 import java.io.File
@@ -35,6 +33,8 @@ import kotlin.math.min
  * @param spec the sound's format: AAC at a rate the device's encoder really does.
  * @param initialInput the input to record from, null for Android's choice ("Automatic").
  * @param audioSource the `MediaRecorder.AudioSource` ([CaptureSource]).
+ * @param aacPrimingFrames how late the AAC encoder's sound comes out ([AacPriming]): the track
+ *   leaves that much of its start out of the encoder's input, so its sound is on time.
  */
 class AudioCapture(
     private val spec: AudioFormatSpec,
@@ -44,6 +44,7 @@ class AudioCapture(
     initialGainDb: Int,
     initialInput: AudioDeviceInfo?,
     private val audioSource: Int,
+    private val aacPrimingFrames: Int,
 ) {
     /** Cached linear multiplier so the capture loop never does a pow() per buffer. */
     @Volatile private var gainLinear: Float = Gain.linear(initialGainDb)
@@ -129,7 +130,7 @@ class AudioCapture(
         ar.addOnRoutingChangedListener(routingListener, null)
         audioRecord = ar
         try {
-            aac = AacTrack(spec, muxer).also { it.start() }
+            aac = AacTrack(spec, muxer, aacPrimingFrames).also { it.start() }
             wav = wavFile?.let { file -> WavTrack(open = { n -> openWavPart(file, n) }, frameBytes = frameBytes).also { it.start() } }
         } catch (t: Throwable) {
             releaseAll()
@@ -248,8 +249,6 @@ class AudioCapture(
         private var aligned = false
         private var dropBytes = 0L
 
-        /** Frames put into the track (and the WAV) so far. */
-        private var fedFrames = 0L
         private val maxHeldBytes = spec.sampleRate.toLong() * frameBytes * MAX_HOLD_SECONDS
         private val delay = SoundDelay(
             frameBytes,
@@ -353,10 +352,8 @@ class AudioCapture(
         }
 
         private fun put(data: ByteArray, offset: Int, length: Int) {
-            val ptsUs = fedFrames * 1_000_000L / spec.sampleRate
-            aac?.encode(data, offset, length, ptsUs)
+            aac?.encode(data, offset, length)
             wav?.write(data, offset, length)
-            fedFrames += length / frameBytes
         }
     }
 
@@ -377,25 +374,24 @@ class AudioCapture(
  * The sound's AAC encoder, writing into the shared [AvMuxer]. Fed on the capture thread, with
  * each buffer's time in the file; drained there too.
  */
-private class AacTrack(private val spec: AudioFormatSpec, private val muxer: AvMuxer) {
+private class AacTrack(
+    private val spec: AudioFormatSpec,
+    private val muxer: AvMuxer,
+    primingFrames: Int,
+) {
     private val info = MediaCodec.BufferInfo()
     private var codec: MediaCodec? = null
     private var samplesWritten = 0L
     private var sawOutputEos = false
     private var lastPtsUs = 0L
+    /** Frames of the start still to leave out, so the encoder's priming makes up for them. */
+    private var skipFrames = primingFrames.toLong()
+    /** Frames queued into the encoder: its input's time. */
+    private var inputFrames = 0L
 
     fun start() {
-        val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, spec.sampleRate, spec.channels).apply {
-            setInteger(MediaFormat.KEY_BIT_RATE, spec.bitrateKbps * 1000)
-            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_INPUT_SIZE)
-            setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-        }
-        // The encoder SampleRateSupport probed, so the rate offered and the rate encoded agree.
-        val name = try {
-            MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(format)
-        } catch (_: Throwable) {
-            null
-        }
+        val format = aacFormat(spec)
+        val name = aacEncoderName(format)
         val c = if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
         try {
             c.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -407,11 +403,20 @@ private class AacTrack(private val spec: AudioFormatSpec, private val muxer: AvM
         codec = c
     }
 
-    /** Encodes [length] bytes of [data] from [offset], the first of which is at [ptsUs] in the file. */
-    fun encode(data: ByteArray, offset: Int, length: Int, ptsUs: Long) {
+    /**
+     * Encodes [length] bytes of [data] from [offset], the track's next frames. The first
+     * `primingFrames` of the track go in only as the encoder's priming does: left out, and the
+     * frames after them stamped from 0, so what the encoder puts out plays at the track's times.
+     */
+    fun encode(data: ByteArray, offset: Int, length: Int) {
         val c = codec ?: return
         val frameBytes = 2 * spec.channels
         var done = 0
+        if (skipFrames > 0) {
+            val skip = min(skipFrames * frameBytes, length.toLong()).toInt()
+            skipFrames -= skip / frameBytes
+            done = skip
+        }
         while (done < length) {
             drain(endOfStream = false)
             val index = c.dequeueInputBuffer(TIMEOUT_US)
@@ -420,9 +425,10 @@ private class AacTrack(private val spec: AudioFormatSpec, private val muxer: AvM
             input.clear()
             val chunk = min(input.remaining() / frameBytes * frameBytes, length - done)
             input.put(data, offset + done, chunk)
-            val at = ptsUs + (done / frameBytes).toLong() * 1_000_000L / spec.sampleRate
+            val at = inputFrames * 1_000_000L / spec.sampleRate
             c.queueInputBuffer(index, 0, chunk, at, 0)
             lastPtsUs = at
+            inputFrames += chunk / frameBytes
             done += chunk
         }
     }
@@ -486,7 +492,6 @@ private class AacTrack(private val spec: AudioFormatSpec, private val muxer: AvM
 
     companion object {
         private const val TIMEOUT_US = 10_000L
-        private const val MAX_INPUT_SIZE = 1 shl 16
         private const val FINISH_TIMEOUT_MS = 5_000L
     }
 }

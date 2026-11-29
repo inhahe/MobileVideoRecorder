@@ -107,6 +107,19 @@ class Settings(context: Context) {
         )
     }
 
+    /**
+     * How late [encoder]'s sound comes out in [spec] ([AacPriming]), in frames; null until it has
+     * been measured on this phone.
+     */
+    fun aacPriming(encoder: String, spec: AudioFormatSpec): Int? =
+        prefs.getInt(primingKey(encoder, spec), -1).takeIf { it >= 0 }
+
+    fun setAacPriming(encoder: String, spec: AudioFormatSpec, frames: Int) =
+        prefs.edit().putInt(primingKey(encoder, spec), frames).apply()
+
+    private fun primingKey(encoder: String, spec: AudioFormatSpec) =
+        "aac_priming:$encoder:${spec.sampleRate}:${spec.channels}:${spec.bitrateKbps}"
+
     // --- files ----------------------------------------------------------------
 
     /** Absolute path of the directory new videos are saved into (null before first-run setup). */

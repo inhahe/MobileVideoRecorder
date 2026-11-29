@@ -58,6 +58,15 @@ captured sound frame's time in `TIMEBASE_MONOTONIC`.
   it are dropped, or silence goes first if the sound started after it, so file time 0 is the same
   moment in both; the AAC track's times count frames from there, and the WAV starts at the same
   frame.
+- The AAC encoder's priming: an encoder's first output holds frames of its own from before the
+  first input's sound (about 2000 at 48 kHz for Android's own, which says nothing of it), yet is
+  stamped with the first input's time, and players don't trim it unless the file says to, which
+  `MediaMuxer` can't. The MP4's sound would play that much late (40 ms at 48 kHz), the WAV not.
+  So `AacPriming` measures it on the phone, once per encoder and format (remembered in the
+  settings, measured in the background when the screen comes up): a click through the encoder and
+  back through a decoder. The AAC track then leaves that many frames of its start out of the
+  encoder's input and stamps the rest from 0, so what comes out plays at the track's times. A
+  measurement that fails counts as none.
 - The end: the camera stops drawing first, and the sound runs on until the encoder has finished,
   a second or more. `MuxCore` leaves out the AAC samples past the picture's last frame (plus one
   frame's length), and the WAV is cut at the same time, so both files end with the picture.

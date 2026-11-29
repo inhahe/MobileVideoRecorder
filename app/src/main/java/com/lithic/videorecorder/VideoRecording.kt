@@ -13,6 +13,7 @@ import java.io.File
  * @param file the MP4 to write.
  * @param wavFile where to keep the sound as WAV too, or null.
  * @param orientationHint how far players should turn the picture (`AvTiming.orientationHint`).
+ * @param aacPrimingFrames how late this phone's AAC encoder puts out its sound ([AacPriming]).
  */
 class VideoRecording(
     private val camera: CameraController,
@@ -25,10 +26,11 @@ class VideoRecording(
     input: AudioDeviceInfo?,
     audioSource: Int,
     orientationHint: Int,
+    aacPrimingFrames: Int,
 ) {
     private val muxer = AvMuxer(file, orientationHint, format.fps)
     private var video: VideoEncoder? = null
-    private val audio = AudioCapture(audioSpec, muxer, wavFile, analyzer, gainDb, input, audioSource)
+    private val audio = AudioCapture(audioSpec, muxer, wavFile, analyzer, gainDb, input, audioSource, aacPrimingFrames)
 
     /** What a finished recording came to. */
     class Report(
