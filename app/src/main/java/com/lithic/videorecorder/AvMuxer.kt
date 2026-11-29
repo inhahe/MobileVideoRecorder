@@ -60,6 +60,9 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
     /** What to subtract from a frame's timestamp, in nanoseconds, to put it on `CLOCK_MONOTONIC`. */
     private var frameOffsetNanos = 0L
 
+    /** The last video sample's time in the file; -1 before the first. */
+    private var lastVideoPtsUs = -1L
+
     /** The sound's timeline, which the picture is placed on; set by [AudioCapture]. */
     @Volatile
     var soundClock: SoundClock? = null
@@ -98,7 +101,13 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
             videoStartNanos = frameNanos - frameOffsetNanos
         }
         val capturedNanos = frameNanos - frameOffsetNanos
-        val ptsUs = maxOf(0L, soundClock?.fileUsAt(capturedNanos) ?: ((capturedNanos - videoStartNanos) / 1000L))
+        val mappedUs = soundClock?.fileUsAt(capturedNanos) ?: ((capturedNanos - videoStartNanos) / 1000L)
+        // MediaMuxer takes a frame's time as its decoding time too, and its writer ends the track
+        // as malformed at the first that goes back ("out of order frames"). The sound's timeline
+        // moves by under a millisecond as its fit improves, frames are 16 ms or more apart; hold
+        // the order regardless, since one step back would end the picture.
+        val ptsUs = maxOf(mappedUs, lastVideoPtsUs + 1)
+        lastVideoPtsUs = ptsUs
         videoEndUs = maxOf(videoEndUs, ptsUs)
         core.writeVideo(sample(buffer, info), ptsUs, info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0)
     }

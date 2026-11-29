@@ -3,8 +3,10 @@
 Open bugs, limits and debt, each with where it lives and what fixing it would take.
 
 - **Not yet tested on a phone.** Built and unit-tested on the PC only (2026-11-29): the camera
-  session, the encoders, the muxing and above all the sync need a recording on the phone (see
-  `design.md`, *Checking a build on the phone*). Until then treat it as unproven.
+  sessions, the encoders, the muxing and above all the sync need recordings on the phone (see
+  `design.md`, *Checking a build on the phone*, for the list). Until then treat it as unproven.
+  Splitting at 4 GB can only be seen on Android 10 or a removable card, and the gap filling only
+  when the input really loses sound.
 
 - **No pause.** The voice recorder pauses; a video here can only be stopped. Pausing would mean
   holding the camera's drawing into the encoder and shifting every later timestamp back by the

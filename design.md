@@ -132,6 +132,19 @@ install side by side.
 
 ## Checking a build on the phone
 
-What the JVM tests can't reach: record 10 s with the USB mic as the input, clapping on camera at
-the start; then on the PC, `ffprobe` the MP4 (a video and an AAC stream, the right rate and length,
-the rotation) and check the clap's sound against the frame where the hands meet.
+What the JVM tests can't reach, in the order worth checking:
+
+1. **A short take:** 10 s with the USB mic as the input, clapping on camera at the start. On the
+   PC, `ffprobe` the MP4 (a video and an AAC stream, the right rate and length, the rotation; the
+   sound no longer than the picture) and check the clap's sound against the frame where the
+   hands meet.
+2. **The clock:** the same on a phone that has slept since it last started (as good as every
+   phone): the sound must still meet the clap, not be off by the time asleep.
+3. **A long take** with the USB mic, 15 minutes or more, with a clap at the start and the end:
+   both claps in step means the picture follows the mic's clock.
+4. **Switching the input mid-take** (Input row), clapping after: the sound after the switch must
+   still be in step (the gap is filled with silence).
+5. **Lock AE/AF** pressed right after Record, and Record pressed right after Flip or coming back
+   from Settings: the take must go on.
+6. **WAV without All files access:** the WAV lands in Recordings/VideoRecordings and the message
+   says so.
