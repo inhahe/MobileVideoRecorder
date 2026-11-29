@@ -100,15 +100,32 @@ class VideoRecording(
             throw t
         }
         camera.startRecording(encoder.inputSurface, onFailed = onCameraFailed)
+        active = this
     }
 
     /**
      * Stops the camera's drawing into the encoder, then the encoder and the sound, and finishes the
      * file. Blocks for up to a few seconds: call it off the main thread. The sound, which runs on
      * until then, is cut where the picture ends, in the MP4 and the WAV. Keeps what was recorded
-     * even after an error; a file with no picture in it is deleted, with its WAV.
+     * even after an error; a file with no picture in it is deleted, with its WAV. Calls after
+     * the first wait for it and return its report.
      */
+    @Synchronized
     fun stop(): Report {
+        report?.let { return it }
+        stopping = true
+        try {
+            return stopNow().also { report = it }
+        } finally {
+            if (active === this) active = null
+        }
+    }
+
+    /** Set once [stop] has begun: a crash inside it must not start it again. */
+    private var stopping = false
+    private var report: Report? = null
+
+    private fun stopNow(): Report {
         val errors = ArrayList<Throwable>()
         camera.stopRecording()
         try { video?.finish() } catch (t: Throwable) { errors.add(t) }
@@ -149,5 +166,36 @@ class VideoRecording(
     private fun deleteWav() {
         audio.wavFiles.forEach { it.delete() }
         wavFile?.delete()
+    }
+
+    companion object {
+        /** The take being recorded, if one is: what a crash must finish. */
+        @Volatile
+        private var active: VideoRecording? = null
+
+        private var guarded = false
+
+        /**
+         * Finishes the take in progress when the app is about to die of an uncaught exception,
+         * on any thread, before Android's own handler ends the process. An MP4's index is
+         * written only when its take ends, and without one none of it plays: a crash an hour in
+         * would lose the hour. (The WAV is readable as it is.) A crash inside [stop] itself is
+         * left alone; one while another thread is in it waits for it. Installed once.
+         */
+        @Synchronized
+        fun guardAgainstCrashes() {
+            if (guarded) return
+            guarded = true
+            val previous = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+                active?.let { take ->
+                    try {
+                        synchronized(take) { if (!take.stopping) take.stop() }
+                    } catch (_: Throwable) {
+                    }
+                }
+                previous?.uncaughtException(thread, error)
+            }
+        }
     }
 }

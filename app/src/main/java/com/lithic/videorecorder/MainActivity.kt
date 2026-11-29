@@ -99,6 +99,7 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
         settings = Settings(this)
+        VideoRecording.guardAgainstCrashes()
         camera = CameraController(this) { message, closed -> runOnUiThread { onCameraError(message, closed) } }
 
         binding.spectrumView.source = { out -> recording != null && analyzer.takeBandsInto(out) }

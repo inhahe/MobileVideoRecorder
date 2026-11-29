@@ -140,6 +140,12 @@ isn't in front, so a foreground service would not keep the picture going. Stoppi
 main thread (it waits for the camera and the encoders), and the result comes back as a snackbar
 with **Play** (a `FileProvider` URI to the video player).
 
+A take's MP4 gets its index only when the take ends, and without one none of it plays. So an
+uncaught exception on any thread finishes the take in progress before Android's own handler ends
+the process (`VideoRecording.guardAgainstCrashes`). A process killed outright (the battery, a
+task killer) can't be helped: its MP4 is lost, while the WAV, written as it goes, plays to where
+it stopped.
+
 ## Signing
 
 Debug-signed with the voice recorder's key (`local.properties`: `debugKeystore=`), checked by
