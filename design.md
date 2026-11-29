@@ -76,8 +76,10 @@ captured sound frame's time in `TIMEBASE_MONOTONIC`.
   after it were captured later than the line says. Readings are judged half a second at a time by
   their median; one window 10 ms or more off the line, and the next agreeing with it to 4 ms,
   make a gap, and the track gets that much silence (or, the other way, loses that many frames),
-  so the sound after it is in step again. The silence goes where the readings moved off the line
-  (to within a buffer's read), not where capture is when the gap is confirmed, a second or so
+  so the sound after it is in step again. The silence goes at the first reading off the line
+  (found as the best split between on the line and off it, so a stray reading doesn't move it):
+  a buffer's read after the loss when readings are dense, and right at the end of a stall, which
+  leaves no readings to place it by otherwise; not where capture is when the gap is confirmed, a second or so
   later: the sound goes into the track two seconds behind capture (`SoundDelay`), so the place is
   still to come. Only the first quarter second goes in at once, the hold building up after it:
   the MP4 starts with the sound's first encoded sample and holds the picture in memory until then. A gap longer than the hold fails capture: the timing

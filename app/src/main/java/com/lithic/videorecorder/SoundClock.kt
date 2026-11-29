@@ -149,21 +149,37 @@ class SoundClock(private val sampleRate: Int) {
         val gapNs = (median + previous) / 2
         val gapFrames = (gapNs / nominalNsPerFrame).roundToLong()
         correction += gapFrames
-        return Gap(gapFrames, gapStart(suspectPoints + points, gapNs))
+        val at = gapStart(suspectPoints + points, gapNs)
+        // These readings' residuals were taken before this correction: no use to the next gap.
+        lastWindow = emptyList()
+        return Gap(gapFrames, at)
     }
 
     /**
-     * Where, among [points] (in order), the readings move off the line by [gapNs] for good: between
-     * the last one not off by that and the one after it, a buffer's read apart. Looked for from
-     * the end, so a stray reading before the gap doesn't move it.
+     * Where, among [points] (in order), the readings move off the line by [gapNs]: the first
+     * reading of the run off it. That run is found as the split that best fits "on the line
+     * before, off by [gapNs] after" (least absolute deviations), so a stray reading on either
+     * side doesn't move it. The first reading off the line is at or just after the loss: a
+     * buffer's read after when readings are dense, and right at the end of a stall (when capture
+     * stopped reading, the buffer filled, and the sound after it was lost), which left no
+     * readings before it to place the loss by.
      */
     private fun gapStart(points: List<Point>, gapNs: Double): Long {
-        val lastBefore = points.indexOfLast { abs(it.residual - gapNs) > AGREE_NS }
-        return when {
-            lastBefore < 0 -> points.first().delivered
-            lastBefore == points.size - 1 -> points.last().delivered
-            else -> (points[lastBefore].delivered + points[lastBefore + 1].delivered) / 2
+        val n = points.size
+        val offAfter = DoubleArray(n + 1) // offAfter[i]: how far points i.. are from being off by gapNs
+        for (j in n - 1 downTo 0) offAfter[j] = offAfter[j + 1] + abs(points[j].residual - gapNs)
+        var onBefore = 0.0 // how far points ..i-1 are from being on the line
+        var best = 0
+        var bestCost = Double.MAX_VALUE
+        for (i in 0 until n) {
+            val cost = onBefore + offAfter[i]
+            if (cost < bestCost) {
+                bestCost = cost
+                best = i
+            }
+            onBefore += abs(points[i].residual)
         }
+        return points[best].delivered
     }
 
     private fun restartFit(points: List<Point>) {
