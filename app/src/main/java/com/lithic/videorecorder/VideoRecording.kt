@@ -26,7 +26,7 @@ class VideoRecording(
     audioSource: Int,
     orientationHint: Int,
 ) {
-    private val muxer = AvMuxer(file, orientationHint)
+    private val muxer = AvMuxer(file, orientationHint, format.fps)
     private var video: VideoEncoder? = null
     private val audio = AudioCapture(audioSpec, muxer, wavFile, analyzer, gainDb, input, audioSource)
 
@@ -91,14 +91,16 @@ class VideoRecording(
 
     /**
      * Stops the camera's drawing into the encoder, then the encoder and the sound, and finishes the
-     * file. Blocks for up to a few seconds: call it off the main thread. Keeps what was recorded
+     * file. Blocks for up to a few seconds: call it off the main thread. The sound, which runs on
+     * until then, is cut where the picture ends, in the MP4 and the WAV. Keeps what was recorded
      * even after an error; a file with no picture in it is deleted, with its WAV.
      */
     fun stop(): Report {
         val errors = ArrayList<Throwable>()
         camera.stopRecording()
         try { video?.finish() } catch (t: Throwable) { errors.add(t) }
-        try { audio.stop() } catch (t: Throwable) { errors.add(t) }
+        try { audio.stop(muxer.pictureEndUs) } catch (t: Throwable) { errors.add(t) }
+        if (muxer.soundAbandoned) errors.add(IllegalStateException("the sound never started, so the video has none"))
         val kept = try {
             muxer.finish()
         } catch (t: Throwable) {
@@ -124,7 +126,7 @@ class VideoRecording(
     /** After a failed start: ends everything and deletes the files. */
     private fun discard() {
         try { video?.finish() } catch (_: Throwable) {}
-        try { audio.stop() } catch (_: Throwable) {}
+        try { audio.stop(pictureEndUs = -1L) } catch (_: Throwable) {}
         try { muxer.finish() } catch (_: Throwable) {}
         file.delete()
         wavFile?.delete()

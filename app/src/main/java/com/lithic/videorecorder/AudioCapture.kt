@@ -25,7 +25,7 @@ import kotlin.math.min
  * exists ([AvMuxer.videoStartNanos], on the same clock); then whatever came before that frame is
  * dropped, or silence put first if the sound started after it, so that the file's time 0 is the
  * same moment in both. From there it is encoded to AAC into the MP4, and, if [wavFile] is given,
- * written to that WAV as well, from the same moment.
+ * written to that WAV as well, from the same moment to the same end.
  *
  * @param spec the sound's format: AAC at a rate the device's encoder really does.
  * @param initialInput the input to record from, null for Android's choice ("Automatic").
@@ -85,6 +85,7 @@ class AudioCapture(
     private var audioRecord: AudioRecord? = null
     private var aac: AacTrack? = null
     private var wav: WavPcmEncoder? = null
+    private var aligner: Aligner? = null
     @Volatile private var failure: Throwable? = null
 
     private val frameBytes = 2 * spec.channels
@@ -116,7 +117,7 @@ class AudioCapture(
         analyzer?.reset()
         recording = true
         ar.startRecording()
-        val aligner = Aligner(ar)
+        val aligner = Aligner(ar).also { this.aligner = it }
         val loop = CaptureLoop(
             buffer = ByteArray(CaptureLoop.readBytes(spec.sampleRate, spec.channels, bufferSize)),
             read = { ar.read(it, 0, it.size) },
@@ -142,10 +143,12 @@ class AudioCapture(
     }
 
     /**
-     * Stops capture and finishes the sound: the AAC track's last frames into the muxer, and the WAV.
-     * Throws what stopped capture, if it failed; what was captured before is kept either way.
+     * Stops capture and finishes the sound: the AAC track's last frames into the muxer, and the
+     * WAV, cut where the picture ends ([pictureEndUs], in the file's time; negative for no cut),
+     * as the muxer cuts the AAC track; a WAV that got no sound at all is deleted. Throws what
+     * stopped capture, if it failed; what was captured before is kept either way.
      */
-    fun stop() {
+    fun stop(pictureEndUs: Long) {
         recording = false
         worker?.join()
         worker = null
@@ -158,7 +161,15 @@ class AudioCapture(
             muxer.noAudio()
         }
         try {
-            wav?.finish()
+            wav?.let { w ->
+                val frames = aligner?.fedFrames ?: 0L
+                if (frames == 0L) {
+                    w.abort()
+                } else {
+                    if (pictureEndUs >= 0) w.truncate(pictureEndUs * spec.sampleRate / 1_000_000L)
+                    w.finish()
+                }
+            }
         } catch (t: Throwable) {
             if (error == null) error = t
         }
@@ -172,6 +183,7 @@ class AudioCapture(
         audioRecord = null
         aac = null
         wav = null
+        aligner = null
     }
 
     /**
@@ -187,7 +199,10 @@ class AudioCapture(
         private var framesRead = 0L
         private var aligned = false
         private var dropBytes = 0L
-        private var fedFrames = 0L
+
+        /** Frames put into the track (and the WAV) so far. Read after the capture thread has ended. */
+        var fedFrames = 0L
+            private set
         private val maxHeldBytes = spec.sampleRate.toLong() * frameBytes * MAX_HOLD_SECONDS
 
         private inner class Chunk(val startFrame: Long, val data: ByteArray)
@@ -283,7 +298,7 @@ class AudioCapture(
 private class AacTrack(private val spec: AudioFormatSpec, private val muxer: AvMuxer) {
     private val info = MediaCodec.BufferInfo()
     private var codec: MediaCodec? = null
-    private var trackAdded = false
+    private var samplesWritten = 0L
     private var sawOutputEos = false
     private var lastPtsUs = 0L
 
@@ -331,11 +346,11 @@ private class AacTrack(private val spec: AudioFormatSpec, private val muxer: AvM
     }
 
     /**
-     * Ends the stream and waits for its last frames to reach the muxer. Returns whether the track
-     * was ever added to it (false: nothing was encoded, so the file has no sound track).
+     * Ends the stream and waits for its last frames to reach the muxer. Returns whether any sound
+     * sample reached it (false: the file has no sound track).
      */
     fun finish(): Boolean {
-        val c = codec ?: return trackAdded
+        val c = codec ?: return samplesWritten > 0
         try {
             var queued = false
             val deadline = System.currentTimeMillis() + FINISH_TIMEOUT_MS
@@ -354,7 +369,7 @@ private class AacTrack(private val spec: AudioFormatSpec, private val muxer: AvM
             try { c.release() } catch (_: Throwable) {}
             codec = null
         }
-        return trackAdded
+        return samplesWritten > 0
     }
 
     private fun drain(endOfStream: Boolean) {
@@ -364,14 +379,12 @@ private class AacTrack(private val spec: AudioFormatSpec, private val muxer: AvM
             val index = c.dequeueOutputBuffer(info, timeout)
             when {
                 index == MediaCodec.INFO_TRY_AGAIN_LATER -> return
-                index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                    muxer.addAudioTrack(c.outputFormat)
-                    trackAdded = true
-                }
+                index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> muxer.setAudioFormat(c.outputFormat)
                 index >= 0 -> {
                     val buffer = c.getOutputBuffer(index)
                     if (buffer != null && info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
                         muxer.writeAudio(buffer, info)
+                        samplesWritten++
                     }
                     c.releaseOutputBuffer(index, false)
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {

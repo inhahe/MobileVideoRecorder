@@ -72,6 +72,16 @@ class WavPcmEncoder(
         raf?.write(data, 0, len)
     }
 
+    /**
+     * Cuts the sound written so far to its first [frames] frames, if it is longer: a video's WAV
+     * ends where its picture does. (Not in the voice recorder's copy.)
+     */
+    fun truncate(frames: Long) {
+        val f = raf ?: return
+        val end = HEADER_BYTES + frames * spec.channels * BITS_PER_SAMPLE / 8
+        if (f.length() > end) f.setLength(end)
+    }
+
     override fun finish() {
         val f = raf ?: return
         try {

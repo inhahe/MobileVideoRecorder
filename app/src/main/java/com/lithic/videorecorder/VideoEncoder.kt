@@ -93,7 +93,7 @@ class VideoEncoder(size: VideoSize, fps: Int, bitrateMbps: Int, private val muxe
                         else if (System.currentTimeMillis() - quietSince > EOS_GRACE_MS) return
                     }
                 }
-                index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> muxer.addVideoTrack(codec.outputFormat)
+                index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> muxer.setVideoFormat(codec.outputFormat)
                 index >= 0 -> {
                     quietSince = 0L
                     val buffer = codec.getOutputBuffer(index)

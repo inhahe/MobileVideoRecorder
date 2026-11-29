@@ -22,7 +22,8 @@ recorder's own capture code, and puts the two into one MP4 itself.
 | `VideoRecording.kt` | One take: starts the sound first, then the encoder and the camera's drawing into it; on stop, stops the camera's drawing (waiting for the session switch), ends the encoder, the sound, the muxer. Keeps what was recorded after an error; deletes a file with no picture. |
 | `VideoEncoder.kt` | `MediaCodec` H.264 with an input surface (keyframe every second, no B-frames asked for); a drain thread moves frames into the muxer. Each encoded frame's `presentationTimeUs` is the camera's timestamp for it. |
 | `AudioCapture.kt` | The voice recorder's capture (`AudioRecord`, `CaptureLoop`, `Gain`, `ClipRecord`, the meter) plus the alignment (`Aligner`) and the AAC encoder into the muxer (`AacTrack`), and the optional WAV (`WavPcmEncoder`). |
-| `AvMuxer.kt` | `MediaMuxer` shared by two threads: synchronized, holds samples until both tracks' formats are known, sets time 0 at the first video frame; finishing writes the MP4's index (without it nothing plays). |
+| `AvMuxer.kt` | The MP4, shared by two threads: synchronized; sets time 0 at the first video frame and finds that frame's clock; `MediaMuxer` behind `Mp4Part`. Finishing writes the MP4's index (without it nothing plays). |
+| `MuxCore.kt` | Pure: what goes into the file when. The file starts once the picture's format and first frame and the sound's first *sample* are in (or the sound has ended without one): `MediaMuxer` takes no track after starting, and before Android 11 a track with no samples makes it refuse to finish the file. Sound is written behind the picture (a sample waits until the picture reaches its time), so at the end the sound past the last frame is left out. Picture held more than 10 s for a sound that never comes goes on without it. |
 | `AvTiming.kt` | Pure: `AudioClock` (a frame's capture time from one anchor), `alignStart` (frames to drop or silence to pad), `orientationHint`. |
 | `VideoFormats.kt` | Pure: `VideoSize`, the sizes/fps/bitrates offered, the default bitrate, the preview's size. |
 | Copied from the voice recorder | `Gain`, `Clipping`, `CaptureSource`, `InputDevices`, `SampleRateSupport`, `AudioFormatSpec`, `CaptureLoop`, `SpectrumAnalyzer`, `SpectrumView`, `BarMotion`, `Fft`, `PcmEncoder` (WAV only), `StorageUtil`, `DirectoryPickerDialog`, `Insets`, `Views`, `PermissionUtil` (adapted: camera + mic). |
@@ -54,6 +55,9 @@ captured sound frame's time in `TIMEBASE_MONOTONIC`.
 - `alignStart` then drops the held frames captured before `videoStartNanos`, or puts silence first
   if the sound started after it, so file time 0 is the same moment in both; the AAC track's times
   count frames from there, and the WAV starts at the same frame.
+- The end: the camera stops drawing first, and the sound runs on until the encoder has finished,
+  a second or more. `MuxCore` leaves out the AAC samples past the picture's last frame (plus one
+  frame's length), and the WAV is cut at the same time, so both files end with the picture.
 - Drift: from then on the sound is timed by its own sample count, the picture by the camera's
   clock; the two crystals may differ by tens of parts per million, a few tens of milliseconds over
   a quarter of an hour.

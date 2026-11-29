@@ -27,7 +27,7 @@ videos came out silent while Voice Recorder recorded the same mic fine.
 - **Microphone processing** (Settings): Android's voice processing, or raw capture for a mic that's
   already clean.
 - **Also save the sound as WAV** (Settings): a lossless copy of the sound beside the video, starting
-  at the same moment as the video.
+  and ending with the video, so it can replace the video's sound in an editor frame for frame.
 - **Picture:** back or front camera (**Flip**), 4K, 1080p or 720p, at the frame rates the camera
   can hold exactly (24, 25, 30, 60), with the bitrate of your choice (default: about what the
   phone's own camera uses). **Lock AE/AF** holds exposure, white balance and focus where they are,

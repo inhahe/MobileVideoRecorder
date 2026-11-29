@@ -9,12 +9,7 @@ import java.nio.ByteBuffer
 
 /**
  * The MP4 a recording writes: the picture and the sound, from two threads (the video encoder's
- * and the capture thread).
- *
- * `MediaMuxer` takes neither concurrent calls nor a track once it has started, and it can start
- * only once both tracks' formats are known; each encoder reports its format with its first output.
- * So every call here is synchronized, and samples that come before the start are held (copied)
- * until it, then written in order.
+ * and the capture thread). Every call is synchronized; what goes where, and when, is [MuxCore]'s.
  *
  * Times: the picture's first frame is time 0; video samples are written at their timestamp minus
  * that frame's. [videoStartNanos] is when that frame was captured on `CLOCK_MONOTONIC`, the clock
@@ -22,23 +17,15 @@ import java.nio.ByteBuffer
  * Sound samples come already counted from it ([AudioCapture] lays the sound against
  * [videoStartNanos]).
  *
- * @param file where the MP4 goes.
+ * @param file where the MP4 goes; created when the first samples are ready to be written.
  * @param orientationHint how far players should turn the picture (`AvTiming.orientationHint`).
+ * @param fps the picture's frame rate: the last frame lasts one frame's time.
  */
-class AvMuxer(file: File, orientationHint: Int) {
+class AvMuxer(file: File, orientationHint: Int, fps: Int) {
 
-    private val muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).apply {
-        setOrientationHint(orientationHint)
-    }
     private val lock = Object()
-    private var videoTrack = -1
-    private var audioTrack = -1
-    private var expectAudio = true
-    private var started = false
-    private var finished = false
-    private val held = ArrayList<Held>()
-
-    private class Held(val video: Boolean, val data: ByteArray, val ptsUs: Long, val flags: Int)
+    private val frameUs = 1_000_000L / fps
+    private val core = MuxCore(openPart = { MediaMuxerPart(file, orientationHint) }, frameUs = frameUs)
 
     /**
      * When the first video frame was captured, on `CLOCK_MONOTONIC` (`System.nanoTime`), in
@@ -67,30 +54,22 @@ class AvMuxer(file: File, orientationHint: Int) {
     /** Whether any video sample has been written (or held): whether the file will hold anything. */
     val hasVideo: Boolean get() = videoStartNanos >= 0
 
-    fun addVideoTrack(format: MediaFormat) = synchronized(lock) {
-        check(videoTrack < 0) { "video track added twice" }
-        videoTrack = muxer.addTrack(format)
-        startIfReady()
-    }
+    /** Where the picture ends in the file: its last frame's time plus a frame; -1 if it has none. */
+    val pictureEndUs: Long get() = synchronized(lock) { if (core.hasVideo) core.videoEndUs + frameUs else -1L }
 
-    fun addAudioTrack(format: MediaFormat) = synchronized(lock) {
-        check(audioTrack < 0) { "audio track added twice" }
-        audioTrack = muxer.addTrack(format)
-        startIfReady()
-    }
+    /** Whether the sound's first sample came so late that the video went on without sound. */
+    val soundAbandoned: Boolean get() = synchronized(lock) { core.soundAbandoned }
 
-    /**
-     * The sound will have no track after all (capture failed before any was encoded): start with
-     * the picture alone rather than hold it for ever.
-     */
-    fun noAudio() = synchronized(lock) {
-        expectAudio = false
-        startIfReady()
-    }
+    fun setVideoFormat(format: MediaFormat) = synchronized(lock) { core.setVideoFormat(format) }
+
+    fun setAudioFormat(format: MediaFormat) = synchronized(lock) { core.setAudioFormat(format) }
+
+    /** The sound will have no samples after all: start with the picture alone rather than wait. */
+    fun noAudio() = synchronized(lock) { core.noAudio() }
 
     /** Writes an encoded video sample whose `presentationTimeUs` is its camera timestamp. */
     fun writeVideo(buffer: ByteBuffer, info: MediaCodec.BufferInfo) = synchronized(lock) {
-        if (finished) return
+        if (!isSample(info)) return
         if (videoStartNanos < 0) {
             val frameNanos = info.presentationTimeUs * 1000L
             val monotonicNow = System.nanoTime()
@@ -98,81 +77,54 @@ class AvMuxer(file: File, orientationHint: Int) {
             pictureTimedExactly = offset != null
             firstFrameUs = info.presentationTimeUs
             videoStartNanos = if (offset != null) frameNanos - offset else monotonicNow
-            lock.notifyAll()
         }
         val ptsUs = info.presentationTimeUs - firstFrameUs
         videoEndUs = maxOf(videoEndUs, ptsUs)
-        write(video = true, buffer, info, ptsUs)
+        core.writeVideo(sample(buffer, info), ptsUs, info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0)
     }
 
     /** Writes an encoded sound sample whose `presentationTimeUs` already counts from the video's start. */
     fun writeAudio(buffer: ByteBuffer, info: MediaCodec.BufferInfo) = synchronized(lock) {
-        if (finished) return
-        write(video = false, buffer, info, info.presentationTimeUs)
+        if (isSample(info)) core.writeAudio(sample(buffer, info), info.presentationTimeUs)
     }
 
     /**
-     * Waits up to [timeoutMs] for the first video frame; returns its timestamp, or -1 if none came.
+     * Finishes the file: writes what is held, leaves out the sound past the picture's end, and
+     * stops the muxer, which writes the MP4's index (without it nothing in the file would play).
+     * Returns whether the file holds any video. Calls after the first do nothing.
      */
-    fun awaitVideoStart(timeoutMs: Long): Long = synchronized(lock) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (videoStartNanos < 0 && !finished) {
-            val left = deadline - System.currentTimeMillis()
-            if (left <= 0) break
-            lock.wait(left)
-        }
-        videoStartNanos
+    fun finish(): Boolean = synchronized(lock) { core.finish() }
+
+    private fun isSample(info: MediaCodec.BufferInfo) =
+        info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
+
+    /** [buffer] narrowed to the sample [info] describes. */
+    private fun sample(buffer: ByteBuffer, info: MediaCodec.BufferInfo): ByteBuffer {
+        buffer.clear()
+        buffer.limit(info.offset + info.size)
+        buffer.position(info.offset)
+        return buffer
+    }
+}
+
+/** One MP4 written by `MediaMuxer`. */
+private class MediaMuxerPart(file: File, orientationHint: Int) : Mp4Part<MediaFormat> {
+    private val muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).apply {
+        setOrientationHint(orientationHint)
+    }
+    private val info = MediaCodec.BufferInfo()
+
+    override fun addTrack(format: MediaFormat): Int = muxer.addTrack(format)
+
+    override fun start() = muxer.start()
+
+    override fun write(track: Int, data: ByteBuffer, ptsUs: Long, keyFrame: Boolean) {
+        // MediaMuxer reads the sample at info.offset from the buffer's start, not its position.
+        info.set(data.position(), data.remaining(), ptsUs, if (keyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+        muxer.writeSampleData(track, data, info)
     }
 
-    /**
-     * Finishes the file: writes what is held (starting with whatever tracks there are, if both
-     * never came), and stops the muxer, which writes the MP4's index; without it nothing in the
-     * file would play. Returns whether the file holds any video. Calls after the first do nothing.
-     */
-    fun finish(): Boolean = synchronized(lock) {
-        if (finished) return hasVideo
-        finished = true
-        lock.notifyAll()
-        try {
-            if (!started && videoTrack >= 0) {
-                expectAudio = false
-                startIfReady()
-            }
-            if (started) muxer.stop()
-        } finally {
-            try { muxer.release() } catch (_: Throwable) {}
-        }
-        return started && hasVideo
-    }
+    override fun stop() = muxer.stop()
 
-    private fun write(video: Boolean, buffer: ByteBuffer, info: MediaCodec.BufferInfo, ptsUs: Long) {
-        if (info.size <= 0 || info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) return
-        if (ptsUs < 0) return // before time 0 (a stray early frame): nothing to place it at
-        if (started) {
-            val track = if (video) videoTrack else audioTrack
-            buffer.position(info.offset)
-            buffer.limit(info.offset + info.size)
-            val out = MediaCodec.BufferInfo().apply { set(0, info.size, ptsUs, info.flags) }
-            muxer.writeSampleData(track, buffer.slice(), out)
-        } else {
-            buffer.position(info.offset)
-            buffer.limit(info.offset + info.size)
-            val copy = ByteArray(info.size)
-            buffer.get(copy)
-            held.add(Held(video, copy, ptsUs, info.flags))
-        }
-    }
-
-    private fun startIfReady() {
-        if (started || videoTrack < 0 || (expectAudio && audioTrack < 0)) return
-        muxer.start()
-        started = true
-        val info = MediaCodec.BufferInfo()
-        for (sample in held) {
-            if (!sample.video && audioTrack < 0) continue
-            info.set(0, sample.data.size, sample.ptsUs, sample.flags)
-            muxer.writeSampleData(if (sample.video) videoTrack else audioTrack, ByteBuffer.wrap(sample.data), info)
-        }
-        held.clear()
-    }
+    override fun release() = muxer.release()
 }
