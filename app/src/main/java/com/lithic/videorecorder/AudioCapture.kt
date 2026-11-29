@@ -182,6 +182,8 @@ class AudioCapture(
         try {
             try { audioRecord?.stop() } catch (_: Throwable) {}
             try {
+                // The capture thread has ended: what it held back goes in now.
+                aligner?.flush()
                 if (aac?.finish() == false) muxer.noAudio()
             } catch (t: Throwable) {
                 keep(t)
@@ -232,8 +234,10 @@ class AudioCapture(
      * Lays the captured sound against the picture: times it ([SoundClock], from a capture
      * timestamp read after every buffer), holds it until the picture's first frame is known, then
      * drops what came before that frame (or pads silence) and passes everything on, filling with
-     * silence the sound the input loses on the way (or dropping what it delivers too much). Used
-     * only on the capture thread.
+     * silence the sound the input loses on the way (or dropping what it delivers too much). The
+     * sound goes on [HOLD_BACK_SECONDS] late ([SoundDelay]), so that silence can go where the
+     * sound was lost, which is known only a second or so after. Used on the capture thread, and
+     * by [flush] once it has ended.
      */
     private inner class Aligner(private val ar: AudioRecord) {
         val clock = SoundClock(spec.sampleRate)
@@ -247,16 +251,22 @@ class AudioCapture(
         /** Frames put into the track (and the WAV) so far. */
         private var fedFrames = 0L
         private val maxHeldBytes = spec.sampleRate.toLong() * frameBytes * MAX_HOLD_SECONDS
+        private val delay = SoundDelay(
+            frameBytes,
+            holdFrames = spec.sampleRate.toLong() * HOLD_BACK_SECONDS,
+            out = { data, offset, length -> feed(data, offset, length) },
+            silence = { frames -> feedSilence(frames) },
+        )
 
         private inner class Chunk(val startFrame: Long, val data: ByteArray)
 
         fun deliver(buffer: ByteArray, read: Int) {
             val startFrame = framesRead
             framesRead += read / frameBytes
-            val correction = readTimestamp()
+            val gap = readTimestamp()
             if (aligned) {
-                correct(correction)
-                feed(buffer, 0, read)
+                gap?.let { correct(it) }
+                delay.add(startFrame, buffer.copyOf(read))
                 return
             }
             held.addLast(Chunk(startFrame, buffer.copyOf(read)))
@@ -268,11 +278,11 @@ class AudioCapture(
         }
 
         /**
-         * Gives the clock a capture timestamp, if the device has one; returns the frames the clock
-         * asks to put in (or, negative, leave out) for a gap. A device that gives none within a
-         * second is timed by an estimate instead: the buffer just read ended about now.
+         * Gives the clock a capture timestamp, if the device has one; returns the gap it found, if
+         * it found one. A device that gives none within a second is timed by an estimate instead:
+         * the buffer just read ended about now.
          */
-        private fun readTimestamp(): Long {
+        private fun readTimestamp(): SoundClock.Gap? {
             val ok = try {
                 ar.getTimestamp(stamp, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS && stamp.nanoTime > 0
             } catch (_: Throwable) {
@@ -286,8 +296,11 @@ class AudioCapture(
                 clock.observe(framesRead, System.nanoTime())
                 timedExactly = false
             }
-            return 0
+            return null
         }
+
+        /** Passes on the sound still held back: capture has ended. */
+        fun flush() = delay.flush()
 
         private fun align(videoStartNanos: Long) {
             val first = held.first()
@@ -301,19 +314,18 @@ class AudioCapture(
             check(apart <= MAX_HOLD_SECONDS) { "The sound's and the picture's clocks are $apart s apart" }
             if (offset < 0) feedSilence(-offset) else dropBytes = offset * frameBytes
             aligned = true
-            for (chunk in held) feed(chunk.data, 0, chunk.data.size)
+            for (chunk in held) delay.add(chunk.startFrame, chunk.data)
             held.clear()
             heldBytes = 0
         }
 
-        /** Puts [frames] of silence in (positive) or leaves that many delivered frames out (negative). */
-        private fun correct(frames: Long) {
-            if (frames == 0L) return
+        /** Puts silence in for [gap] where the sound was lost (or leaves frames out, the other way). */
+        private fun correct(gap: SoundClock.Gap) {
             // A gap longer than the hold isn't sound lost on the way: the timing has gone wrong.
-            check(abs(frames) / spec.sampleRate <= MAX_HOLD_SECONDS) {
-                "The sound's timing jumped by ${abs(frames) / spec.sampleRate} s"
+            check(abs(gap.frames) / spec.sampleRate <= MAX_HOLD_SECONDS) {
+                "The sound's timing jumped by ${abs(gap.frames) / spec.sampleRate} s"
             }
-            if (frames > 0) feedSilence(frames) else dropBytes += -frames * frameBytes
+            delay.gap(gap.atDelivered, gap.frames)
         }
 
         private fun feedSilence(frames: Long) {
@@ -321,11 +333,12 @@ class AudioCapture(
             var left = frames
             while (left > 0) {
                 val n = min(left, SILENCE_CHUNK_FRAMES.toLong()).toInt()
-                feed(silence, 0, n * frameBytes)
+                put(silence, 0, n * frameBytes)
                 left -= n
             }
         }
 
+        /** Delivered sound into the track, less what the start leaves out ([dropBytes]). */
         private fun feed(data: ByteArray, offset: Int, length: Int) {
             var off = offset
             var len = length
@@ -336,16 +349,26 @@ class AudioCapture(
                 dropBytes -= skip
                 if (len <= 0) return
             }
+            put(data, off, len)
+        }
+
+        private fun put(data: ByteArray, offset: Int, length: Int) {
             val ptsUs = fedFrames * 1_000_000L / spec.sampleRate
-            aac?.encode(data, off, len, ptsUs)
-            wav?.write(data, off, len)
-            fedFrames += len / frameBytes
+            aac?.encode(data, offset, length, ptsUs)
+            wav?.write(data, offset, length)
+            fedFrames += length / frameBytes
         }
     }
 
     companion object {
         /** Seconds of sound held while waiting for the picture's first frame. */
         private const val MAX_HOLD_SECONDS = 10
+
+        /**
+         * How far behind capture the sound goes into the track: longer than a gap takes to be
+         * confirmed (two half-second windows, and the one it fell in).
+         */
+        private const val HOLD_BACK_SECONDS = 2L
         private const val SILENCE_CHUNK_FRAMES = 4096
     }
 }

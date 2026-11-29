@@ -45,12 +45,25 @@ class SoundClock(private val sampleRate: Int) {
     private var intercept = 0.0
     private var slope = nominalNsPerFrame
 
-    private class Point(val x: Double, val y: Double, val residual: Double)
+    /** A reading: at [x] frames and [y] ns from the first (capture positions), [delivered] as given. */
+    private class Point(val x: Double, val y: Double, val residual: Double, val delivered: Long)
+
+    /**
+     * A gap: [frames] to put in as silence (positive) or leave out (negative), just before
+     * delivered frame [atDelivered], where the readings show the sound was lost.
+     */
+    data class Gap(val frames: Long, val atDelivered: Long)
 
     private val window = ArrayList<Point>()
     private var windowStartY = 0.0
     /** A window's median residual that wasn't on the line, waiting for the next to confirm it. */
     private var suspect: Double? = null
+    /**
+     * That window's readings and the window's before it: where to look for the gap's start, which
+     * may lie in the window before (its median still on the line, if most of it came first).
+     */
+    private var suspectPoints: List<Point> = emptyList()
+    private var lastWindow: List<Point> = emptyList()
 
     /** Frames added (positive) or taken out (negative) for lost sound so far: capture minus delivered. */
     private var correction = 0L
@@ -63,23 +76,22 @@ class SoundClock(private val sampleRate: Int) {
     val anchored: Boolean get() = n > 0
 
     /**
-     * Takes one reading: delivered frame [delivered] was captured at [nanos]. Returns frames to
-     * put into the track now, as silence (positive), or to leave out of what is delivered next
-     * (negative), for a gap just confirmed; 0 otherwise. Gaps are looked for only once [start]ed.
+     * Takes one reading: delivered frame [delivered] was captured at [nanos]. Returns the gap just
+     * confirmed, if one was; gaps are looked for only once [start]ed.
      */
     @Synchronized
-    fun observe(delivered: Long, nanos: Long): Long {
+    fun observe(delivered: Long, nanos: Long): Gap? {
         if (n == 0) {
             originFrames = delivered + correction
             originNanos = nanos
             addPoint(0.0, 0.0)
             windowStartY = 0.0
-            return 0
+            return null
         }
         val x = (delivered + correction - originFrames).toDouble()
         val y = (nanos - originNanos).toDouble()
-        window.add(Point(x, y, y - predict(x)))
-        if (y - windowStartY < WINDOW_NS) return 0
+        window.add(Point(x, y, y - predict(x), delivered))
+        if (y - windowStartY < WINDOW_NS) return null
         return closeWindow(y)
     }
 
@@ -109,31 +121,49 @@ class SoundClock(private val sampleRate: Int) {
 
     private fun predict(x: Double): Double = intercept + slope * x
 
-    private fun closeWindow(endY: Double): Long {
+    private fun closeWindow(endY: Double): Gap? {
         val points = ArrayList(window)
         window.clear()
         windowStartY = endY
+        val before = lastWindow
+        lastWindow = points
         val median = points.map { it.residual }.sorted()[points.size / 2]
         if (abs(median) <= GAP_NS) {
             suspect = null
             for (p in points) if (abs(p.residual - median) <= OUTLIER_NS) addPoint(p.x, p.y)
-            return 0
+            return null
         }
         if (startFrame == null) {
             // Before the take starts nothing has been laid down yet: readings far from the line
             // mean the line was wrong (a stray first reading), so start it again from these.
             restartFit(points)
-            return 0
+            return null
         }
         val previous = suspect
         if (previous == null || abs(median - previous) > AGREE_NS) {
             suspect = median
-            return 0
+            suspectPoints = before + points
+            return null
         }
         suspect = null
-        val gapFrames = ((median + previous) / 2 / nominalNsPerFrame).roundToLong()
+        val gapNs = (median + previous) / 2
+        val gapFrames = (gapNs / nominalNsPerFrame).roundToLong()
         correction += gapFrames
-        return gapFrames
+        return Gap(gapFrames, gapStart(suspectPoints + points, gapNs))
+    }
+
+    /**
+     * Where, among [points] (in order), the readings move off the line by [gapNs] for good: between
+     * the last one not off by that and the one after it, a buffer's read apart. Looked for from
+     * the end, so a stray reading before the gap doesn't move it.
+     */
+    private fun gapStart(points: List<Point>, gapNs: Double): Long {
+        val lastBefore = points.indexOfLast { abs(it.residual - gapNs) > AGREE_NS }
+        return when {
+            lastBefore < 0 -> points.first().delivered
+            lastBefore == points.size - 1 -> points.last().delivered
+            else -> (points[lastBefore].delivered + points[lastBefore + 1].delivered) / 2
+        }
     }
 
     private fun restartFit(points: List<Point>) {

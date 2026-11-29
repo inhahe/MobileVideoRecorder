@@ -61,8 +61,8 @@ class SoundClockTest {
     /**
      * Feeds [clock] a reading every 20 ms of real time from [fromS] to [toS] seconds, for a sound
      * running [ppm] parts per million fast, with [jitterNs] of noise on each reading's time, and
-     * [lostFrames] frames missing from what was delivered after [lossAtS]. Returns what the
-     * readings asked to correct, as (seconds, frames).
+     * [lostFrames] frames of sound lost at [lossAtS]: nothing is delivered for that long, then the
+     * count goes on where it was. Returns the gaps the readings made, with when they were found.
      */
     private fun feed(
         clock: SoundClock,
@@ -73,18 +73,22 @@ class SoundClockTest {
         lossAtS: Double = Double.MAX_VALUE,
         lostFrames: Long = 0,
         random: Random = Random(1),
-    ): List<Pair<Double, Long>> {
-        val corrections = ArrayList<Pair<Double, Long>>()
+    ): List<Pair<Double, SoundClock.Gap>> {
+        val gaps = ArrayList<Pair<Double, SoundClock.Gap>>()
+        val resumeS = lossAtS + lostFrames.toDouble() / rate
         var s = fromS
         while (s < toS) {
+            if (s >= lossAtS && s < resumeS) {
+                s += 0.02 // nothing delivered, nothing read
+                continue
+            }
             val captured = (s * rate * (1 + ppm / 1e6)).roundToLong()
-            val delivered = if (s >= lossAtS) captured - lostFrames else captured
+            val delivered = if (s >= resumeS) captured - lostFrames else captured
             val noise = if (jitterNs > 0) random.nextLong(-jitterNs, jitterNs + 1) else 0L
-            val c = clock.observe(delivered, t0 + (s * second).roundToLong() + noise)
-            if (c != 0L) corrections.add(s to c)
+            clock.observe(delivered, t0 + (s * second).roundToLong() + noise)?.let { gaps.add(s to it) }
             s += 0.02
         }
-        return corrections
+        return gaps
     }
 
     @Test
@@ -115,11 +119,13 @@ class SoundClockTest {
         val clock = SoundClock(rate)
         clock.observe(0, t0)
         clock.start(t0)
-        val corrections = feed(clock, 0.02, 30.0, jitterNs = 300_000L, lossAtS = 10.0, lostFrames = 7_200)
-        assertEquals(1, corrections.size)
-        val (atS, frames) = corrections.single()
-        assertTrue("found at $atS s", atS in 10.0..11.5)
-        assertTrue("$frames frames", abs(frames - 7_200) <= 48) // within a millisecond
+        val gaps = feed(clock, 0.02, 30.0, jitterNs = 300_000L, lossAtS = 10.0, lostFrames = 7_200)
+        assertEquals(1, gaps.size)
+        val (atS, gap) = gaps.single()
+        assertTrue("found at $atS s", atS in 10.15..11.7)
+        assertTrue("${gap.frames} frames", abs(gap.frames - 7_200) <= 48) // within a millisecond
+        // Placed where the sound was lost, 10 s of it in, to within a buffer's read.
+        assertTrue("at ${gap.atDelivered}", abs(gap.atDelivered - 480_000L) <= 960)
         // The line through the readings is the same after the gap: the picture keeps its place.
         assertTrue(abs(clock.fileUsAt(t0 + 20 * second)!! - 20_000_000L) < 1_000)
     }
@@ -130,9 +136,9 @@ class SoundClockTest {
         val clock = SoundClock(rate)
         clock.observe(0, t0 + 30_000_000L)
         clock.start(t0 + 30_000_000L)
-        val corrections = feed(clock, 0.02, 5.0)
-        assertEquals(1, corrections.size)
-        assertTrue("${corrections.single().second} frames", abs(corrections.single().second + 1_440) <= 48)
+        val gaps = feed(clock, 0.02, 5.0)
+        assertEquals(1, gaps.size)
+        assertTrue("${gaps.single().second.frames} frames", abs(gaps.single().second.frames + 1_440) <= 48)
     }
 
     @Test

@@ -65,7 +65,10 @@ captured sound frame's time in `TIMEBASE_MONOTONIC`.
   after it were captured later than the line says. Readings are judged half a second at a time by
   their median; one window 10 ms or more off the line, and the next agreeing with it to 4 ms,
   make a gap, and the track gets that much silence (or, the other way, loses that many frames),
-  so the sound after it is in step again. A gap longer than the hold fails capture: the timing
+  so the sound after it is in step again. The silence goes where the readings moved off the line
+  (to within a buffer's read), not where capture is when the gap is confirmed, a second or so
+  later: the sound goes into the track two seconds behind capture (`SoundDelay`), so the place is
+  still to come. A gap longer than the hold fails capture: the timing
   has gone wrong. The `AudioRecord` buffer holds a second, so the capture thread (which also
   encodes and writes the WAV) can stall that long without losing anything.
 - Drift: the line's slope is the sound's real rate against the system clock, and a USB
