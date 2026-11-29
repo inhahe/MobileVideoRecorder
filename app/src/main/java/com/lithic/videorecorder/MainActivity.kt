@@ -451,6 +451,7 @@ class MainActivity : AppCompatActivity() {
             ).also { r ->
                 // What failed comes back in the report, from the part that failed.
                 r.onFailed = { runOnUiThread { if (recording === r) stopRecording() } }
+                r.onRoutingChanged = { runOnUiThread { if (recording === r) refreshRouting() } }
                 r.start { message -> runOnUiThread { if (recording === r) stopRecording(error = message) } }
             }
         } catch (t: Throwable) {
@@ -560,17 +561,25 @@ class MainActivity : AppCompatActivity() {
         val clips = rec?.clips
         binding.clipInput.visibility = if (clips?.input?.within(now, CLIP_HOLD_MS) == true) View.VISIBLE else View.INVISIBLE
         binding.clipGain.visibility = if (clips?.gain?.within(now, CLIP_HOLD_MS) == true) View.VISIBLE else View.INVISIBLE
-        val routed = rec?.routedInputLabel
+    }
+
+    /**
+     * Shows where the sound is really coming from while recording, and whether that is the input
+     * chosen. Called when that can change (the take starts or stops, Android re-routes it, a device
+     * comes or goes), not on the timer: each look asks Android for its devices.
+     */
+    private fun refreshRouting() {
+        val routed = recording?.routedInputLabel
         if (routed == null) {
             binding.inputRouted.visibility = View.GONE
-        } else {
-            val wanted = settings.inputDeviceKey
-            val matched = wanted.isEmpty() || InputDevices.match(InputDevices.options(this), wanted)?.label == routed
-            binding.inputRouted.setTextIfChanged(
-                getString(if (matched) R.string.input_routed else R.string.input_routed_mismatch, routed)
-            )
-            binding.inputRouted.visibility = View.VISIBLE
+            return
         }
+        val wanted = settings.inputDeviceKey
+        val matched = wanted.isEmpty() || InputDevices.match(InputDevices.options(this), wanted)?.label == routed
+        binding.inputRouted.setTextIfChanged(
+            getString(if (matched) R.string.input_routed else R.string.input_routed_mismatch, routed)
+        )
+        binding.inputRouted.visibility = View.VISIBLE
     }
 
     private fun refreshUi() {
@@ -616,6 +625,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
         refreshRecordingState()
+        refreshRouting()
     }
 
     /** About how fast a take in [f], with the sound as set, fills the storage. */

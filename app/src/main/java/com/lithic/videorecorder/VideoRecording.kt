@@ -57,6 +57,11 @@ class VideoRecording(
 
     val routedInputLabel: String? get() = audio.routedInputLabel
 
+    /** Called when Android settles or moves the capture's input ([routedInputLabel] has changed). */
+    var onRoutingChanged: (() -> Unit)?
+        get() = audio.onRoutingChanged
+        set(value) { audio.onRoutingChanged = value }
+
     val clips: ClipRecord get() = audio.clips
 
     /** Microseconds of picture recorded so far. */

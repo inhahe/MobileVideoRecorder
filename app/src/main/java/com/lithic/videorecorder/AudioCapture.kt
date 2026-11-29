@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat as AndroidAudioFormat
 import android.media.AudioRecord
+import android.media.AudioRouting
 import android.media.AudioTimestamp
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -69,6 +70,13 @@ class AudioCapture(
     val routedInputLabel: String?
         get() = audioRecord?.routedDevice?.let { InputDevices.optionFor(it).label }
 
+    /**
+     * Called (on the main thread) when Android settles or moves capture onto an input, so
+     * [routedInputLabel] is worth reading again; it asks Android for its devices.
+     */
+    @Volatile var onRoutingChanged: (() -> Unit)? = null
+    private val routingListener = AudioRouting.OnRoutingChangedListener { onRoutingChanged?.invoke() }
+
     /** How the sound has clipped so far. Written only by the capture thread, a whole record at a time. */
     @Volatile var clips: ClipRecord = ClipRecord.NONE
         private set
@@ -111,6 +119,7 @@ class AudioCapture(
             throw IllegalStateException("AudioRecord failed to initialise")
         }
         preferredInput?.let { ar.setPreferredDevice(it) }
+        ar.addOnRoutingChangedListener(routingListener, null)
         audioRecord = ar
         try {
             aac = AacTrack(spec, muxer).also { it.start() }
@@ -186,6 +195,7 @@ class AudioCapture(
     }
 
     private fun releaseAll() {
+        audioRecord?.removeOnRoutingChangedListener(routingListener)
         audioRecord?.release()
         audioRecord = null
         aac = null
