@@ -27,7 +27,7 @@ recorder's own capture code, and puts the two into one MP4 itself.
 | `AvTiming.kt` | Pure: `frameClockOffset` (which clock a camera frame is on), `orientationHint`. |
 | `SoundClock.kt` | Pure: the sound's capture times through the take, fitted from `getTimestamp` readings; finds sound lost on the way, and places the picture on the sound's timeline (see *Sync*). |
 | `VideoFormats.kt` | Pure: `VideoSize`, the sizes/fps/bitrates offered, the default bitrate, the preview's size. |
-| Copied from the voice recorder | `Gain`, `Clipping`, `CaptureSource`, `InputDevices`, `SampleRateSupport`, `AudioFormatSpec`, `CaptureLoop`, `SpectrumAnalyzer`, `SpectrumView`, `BarMotion`, `Fft`, `PcmEncoder` (WAV only, plus `truncate`), `StorageUtil` (without the sound-only free-time helpers), `DirectoryPickerDialog`, `Insets`, `Views`, `PermissionUtil` (adapted: camera + mic). |
+| Copied from the voice recorder | `Gain`, `Clipping`, `CaptureSource`, `InputDevices`, `SampleRateSupport`, `AudioFormatSpec`, `CaptureLoop`, `SpectrumAnalyzer`, `SpectrumView`, `BarMotion`, `Fft`, `WavPcmEncoder` (the WAV writer alone, as a `WavPart`, with `write` from an offset and `truncate`), `StorageUtil` (without the sound-only free-time helpers), `DirectoryPickerDialog`, `Insets`, `Views`, `PermissionUtil` (adapted: camera + mic). |
 
 ## Sync: the picture and the sound on one clock
 

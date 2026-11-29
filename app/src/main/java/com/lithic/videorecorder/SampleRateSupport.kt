@@ -67,8 +67,8 @@ object SampleRateSupport {
 
     /**
      * Asked per-rate rather than by OR-ing every encoder's capabilities, because the answer has to
-     * match the codec that will actually be configured — [MediaCodecPcmEncoder] resolves its encoder
-     * through the same [MediaCodecList] call, so the two cannot disagree about *which* codec.
+     * match the codec that will actually be configured: the AAC track ([aacEncoderName]) resolves its
+     * encoder through the same [MediaCodecList] call, so the two cannot disagree about *which* codec.
      *
      * Declared capabilities are then **verified by actually configuring that codec**, because they
      * lie. Observed on a Galaxy S22 (SM-S908U): `c2.sec.aac.encoder` advertises `sample-rate
@@ -119,7 +119,7 @@ object SampleRateSupport {
     }
 
     /**
-     * Must match what [MediaCodecPcmEncoder] configures closely enough that the trial is
+     * Must match what the AAC track ([aacFormat]) configures closely enough that the trial is
      * representative — an encoder can reject a rate only in combination with a profile or bitrate.
      */
     private fun encoderFormat(mime: String, rate: Int, channels: Int): MediaFormat =

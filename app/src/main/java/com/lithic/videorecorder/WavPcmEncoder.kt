@@ -6,47 +6,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * A sink that consumes raw 16-bit interleaved PCM and finalises a file in some container/codec.
- *
- * The capture loop in [AudioCapture] owns the PCM stream; the optional WAV copy of a video's sound
- * is written through one of these.
- */
-interface PcmEncoder {
-    /** Open the output file / codec. Throws on failure. */
-    fun start()
-
-    /** Encode/append one PCM buffer ([len] valid bytes). Called only from the capture thread. */
-    fun encode(data: ByteArray, len: Int)
-
-    /** Flush and finalise the output file. A second call does nothing. */
-    fun finish()
-
-    /**
-     * Best-effort abort that deletes any partial output. Only for a take with nothing worth
-     * keeping; see [endTake].
-     */
-    fun abort()
-}
-
-/**
- * Ends a take on [encoder]. Whatever was captured is finalised even when capture broke partway, so
- * an error costs the rest of the recording rather than all of it. Only a take that failed before
- * capturing anything is discarded, because there is nothing in it to keep.
- *
- * Returns the error to report: the capture [failure] if there was one, otherwise any failure to
- * finalise. A failure to finalise never deletes the file: a part-written file can still be
- * recovered, and a deleted one can't.
- */
-fun endTake(encoder: PcmEncoder, failure: Throwable?, capturedBytes: Long): Throwable? {
-    try {
-        if (failure == null || capturedBytes > 0) encoder.finish() else encoder.abort()
-    } catch (t: Throwable) {
-        return failure ?: t
-    }
-    return failure
-}
-
-/**
  * Lossless 16-bit PCM to .wav. Writes a complete RIFF/WAVE header up front with both sizes marked
  * unknown, streams samples after it, and fills in the real sizes on [finish].
  *
@@ -57,11 +16,12 @@ fun endTake(encoder: PcmEncoder, failure: Throwable?, capturedBytes: Long): Thro
 class WavPcmEncoder(
     private val spec: AudioFormatSpec,
     private val outputFile: File
-) : PcmEncoder, WavPart {
+) : WavPart {
 
     private var raf: RandomAccessFile? = null
 
-    override fun start() {
+    /** Makes the file and writes the header; throws (leaving no file) if it can't. */
+    fun start() {
         val f = RandomAccessFile(outputFile, "rw")
         try {
             f.setLength(0)
@@ -75,11 +35,6 @@ class WavPcmEncoder(
         raf = f
     }
 
-    override fun encode(data: ByteArray, len: Int) {
-        raf?.write(data, 0, len)
-    }
-
-    /** [encode] from [offset] in [data]. (Not in the voice recorder's copy.) */
     override fun write(data: ByteArray, offset: Int, length: Int) {
         raf?.write(data, offset, length)
     }
