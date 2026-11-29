@@ -170,7 +170,7 @@ class MainActivity : AppCompatActivity() {
         audioManager().unregisterAudioDeviceCallback(deviceCallback)
         orientationListener.disable()
         // Android takes the camera from an app out of sight: end the recording now, keeping it.
-        if (recording != null) stopRecording(reason = null) else closeCamera()
+        if (recording != null) stopRecording() else closeCamera()
     }
 
     override fun onDestroy() {
@@ -223,7 +223,7 @@ class MainActivity : AppCompatActivity() {
     private fun onCameraError(message: String, closed: Boolean) {
         if (closed) cameraOpen = false
         if (closed && recording != null) {
-            stopRecording(reason = message)
+            stopRecording(error = message)
         } else {
             Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         }
@@ -400,7 +400,7 @@ class MainActivity : AppCompatActivity() {
     private fun onRecordPressed() {
         if (stopping) return
         if (recording != null) {
-            stopRecording(reason = null)
+            stopRecording()
             return
         }
         if (!hasCapturePermissions()) {
@@ -442,12 +442,9 @@ class MainActivity : AppCompatActivity() {
             VideoRecording(
                 camera, f, settings.audioSpec(), file, wavFile, analyzer, settings.gainDb, input, audioSource, hint,
             ).also { r ->
-                r.onFailed = { error ->
-                    runOnUiThread {
-                        if (recording === r) stopRecording(reason = error?.message ?: getString(R.string.recording_error, "capture failed"))
-                    }
-                }
-                r.start { message -> runOnUiThread { if (recording === r) stopRecording(reason = message) } }
+                // What failed comes back in the report, from the part that failed.
+                r.onFailed = { runOnUiThread { if (recording === r) stopRecording() } }
+                r.start { message -> runOnUiThread { if (recording === r) stopRecording(error = message) } }
             }
         } catch (t: Throwable) {
             Toast.makeText(this, getString(R.string.start_failed, t.message ?: t.toString()), Toast.LENGTH_LONG).show()
@@ -462,16 +459,19 @@ class MainActivity : AppCompatActivity() {
         binding.spectrumView.setActive(true)
         // No picture within a few seconds: the camera isn't drawing into the encoder.
         handler.postDelayed({
-            if (recording === rec && !rec.pictureStarted) stopRecording(reason = getString(R.string.no_picture))
+            if (recording === rec && !rec.pictureStarted) stopRecording(error = getString(R.string.no_picture))
         }, PICTURE_WAIT_MS)
         refreshUi()
     }
 
     /**
-     * Ends the recording and saves it, off the main thread (finishing the files takes a moment).
-     * [reason], when given, is why it was stopped early, said with the result.
+     * Ends the recording and saves it, off the main thread (finishing the files takes a moment),
+     * and says how it went. [reason], when given, is a whole sentence saying why it was stopped
+     * early (the input went, the storage filled); [error], a bare message saying what failed (the
+     * camera's), which the result puts in a sentence. Without [error], what the recording itself
+     * reports as failed is said.
      */
-    private fun stopRecording(reason: String?) {
+    private fun stopRecording(reason: String? = null, error: String? = null) {
         val rec = recording ?: return
         if (stopping) return
         stopping = true
@@ -484,17 +484,18 @@ class MainActivity : AppCompatActivity() {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 binding.spectrumView.setActive(false)
                 analyzer.reset()
-                onRecordingStopped(report, reason)
+                onRecordingStopped(report, reason, error)
                 if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) closeCamera()
                 refreshUi()
             }
         }
     }
 
-    private fun onRecordingStopped(report: VideoRecording.Report, reason: String?) {
+    private fun onRecordingStopped(report: VideoRecording.Report, reason: String?, error: String?) {
+        val failure = error ?: report.error?.let { it.message ?: it.toString() }
         val file = report.files.firstOrNull()
         if (file == null) {
-            val why = reason ?: report.error?.message ?: getString(R.string.no_picture)
+            val why = failure ?: reason ?: getString(R.string.no_picture)
             Snackbar.make(binding.screen, getString(R.string.nothing_recorded, why), Snackbar.LENGTH_LONG).show()
             return
         }
@@ -507,7 +508,9 @@ class MainActivity : AppCompatActivity() {
         if (report.files.size > 1) {
             lines.add(getString(R.string.saved_in_parts, report.files.drop(1).joinToString(", ") { it.name }))
         }
-        (reason ?: report.error?.let { it.message ?: it.toString() })?.let { lines.add(getString(R.string.recording_error, it)) }
+        reason?.let { lines.add(it) }
+        // The sentence ends the message itself: no second full stop.
+        failure?.let { lines.add(getString(R.string.recording_error, it.trimEnd('.', ' '))) }
         when (report.clips.clippedAt) {
             ClippedAt.INPUT -> lines.add(getString(R.string.clipped_input))
             ClippedAt.GAIN -> lines.add(getString(R.string.clipped_gain))

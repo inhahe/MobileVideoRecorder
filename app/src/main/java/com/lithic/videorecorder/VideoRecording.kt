@@ -67,9 +67,9 @@ class VideoRecording(
 
     /**
      * Called (on a background thread) when the sound or the picture stops by itself with an error:
-     * the owner should then [stop], which keeps what was recorded.
+     * the owner should then [stop], which keeps what was recorded and reports the error.
      */
-    var onFailed: ((Throwable?) -> Unit)? = null
+    var onFailed: (() -> Unit)? = null
 
     /**
      * Starts the sound, the encoder and the camera's drawing into it. Throws if the sound or the
@@ -77,12 +77,12 @@ class VideoRecording(
      * if the camera can't record.
      */
     fun start(onCameraFailed: (String) -> Unit) {
-        audio.onCaptureFailed = { onFailed?.invoke(null) }
+        audio.onCaptureFailed = { onFailed?.invoke() }
         val encoder = try {
             audio.start()
             VideoEncoder(format.size, format.fps, format.bitrateMbps, muxer).also { v ->
                 video = v
-                v.onFailed = { onFailed?.invoke(v.failure) }
+                v.onFailed = { onFailed?.invoke() }
                 v.start()
             }
         } catch (t: Throwable) {
