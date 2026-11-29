@@ -71,15 +71,15 @@ class MainActivity : AppCompatActivity() {
     private val timerTick = object : Runnable {
         override fun run() {
             refreshRecordingState()
-            // A name may hold the time: keep "Next:" the name Record would give now.
-            if (recording == null && SystemClock.elapsedRealtime() - nameShownAt >= NAME_REFRESH_MS) refreshNextName()
+            // A name may hold the time: keep "Next:" the name Record would give now. Only a new
+            // base name is worth looking for in the folder (once for each take already named so).
+            if (recording == null && settings.startingBaseName() != shownBaseName) refreshNextName()
             handler.postDelayed(this, TICK_MS)
         }
     }
 
     /** The base name "Next:" shows, which the next take gets; null until shown. */
     private var shownBaseName: String? = null
-    private var nameShownAt = 0L
 
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>?) = onDevicesChanged()
@@ -667,7 +667,6 @@ class MainActivity : AppCompatActivity() {
     private fun refreshNextName() {
         val base = settings.startingBaseName()
         shownBaseName = base
-        nameShownAt = SystemClock.elapsedRealtime()
         val (next, _) = nextFiles(settings.saveDirectoryFile(), base)
         binding.nameValue.setTextIfChanged(getString(R.string.next_file, next.name))
     }
@@ -759,8 +758,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TICK_MS = 200L
-        /** How often "Next:" is worked out again while idle. */
-        private const val NAME_REFRESH_MS = 1000L
         /** How long a CLIP light stays lit after the last clipped buffer. */
         private const val CLIP_HOLD_MS = 1500L
         /** How long the camera has to deliver the first frame once recording starts. */
