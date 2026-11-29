@@ -42,7 +42,7 @@ class MuxCoreTest {
 
     private val parts = ArrayList<FakePart>()
     private val frameUs = 33_333L
-    private val core = MuxCore(openPart = { FakePart().also { parts.add(it) } }, frameUs = frameUs)
+    private val core = MuxCore(openPart = { _ -> FakePart().also { parts.add(it) } }, frameUs = frameUs)
     private val part get() = parts.single()
     private fun data() = ByteBuffer.wrap(ByteArray(100))
 
@@ -137,6 +137,74 @@ class MuxCoreTest {
         }
         // Once the sound was 30 s ahead, it began to be written anyway.
         assertTrue(pts in 30_000_000L..30_100_000L)
+    }
+
+    /** A core whose files are full after two 100-byte samples (each counts 132 with its index share). */
+    private fun smallFiles(): MuxCore<String> {
+        return MuxCore(
+            openPart = { n -> assertEquals(parts.size, n); FakePart().also { parts.add(it) } },
+            frameUs = frameUs,
+            partLimitBytes = MuxCore.PART_MARGIN_BYTES + 250,
+        )
+    }
+
+    @Test
+    fun aFullFileGoesOnInTheNextFromAKeyframe() {
+        val core = smallFiles()
+        core.setVideoFormat("v")
+        core.setAudioFormat("a")
+        core.writeVideo(data(), 0, keyFrame = true)
+        core.writeAudio(data(), 0)
+        core.writeVideo(data(), 33_333, keyFrame = false) // now full: goes on at the next keyframe
+        core.writeAudio(data(), 21_333)
+        core.writeVideo(data(), 66_666, keyFrame = false) // not a keyframe: still the first file
+        core.writeAudio(data(), 42_666)
+        core.writeAudio(data(), 64_000)
+        core.writeAudio(data(), 85_333) // waits: the picture is at 66 666
+        core.writeVideo(data(), 100_000, keyFrame = true) // the second file starts here
+        assertEquals(2, parts.size)
+        assertEquals(2, core.parts)
+        // The sound before the keyframe's time went to the first file, which waits for more.
+        assertEquals(
+            listOf("v:0k", "a:0", "v:33333", "a:21333", "v:66666", "a:42666", "a:64000", "a:85333"),
+            parts[0].samples,
+        )
+        assertFalse(parts[0].stopped)
+        // Once the sound passes the keyframe's time, the first file is ended.
+        core.writeAudio(data(), 106_666) // waits for the picture, at 100 000
+        assertFalse(parts[0].stopped)
+        core.writeVideo(data(), 133_333, keyFrame = false)
+        assertTrue(parts[0].stopped && parts[0].released)
+        // The second file counts its time from the keyframe, and has both tracks.
+        assertEquals(listOf("v", "a"), parts[1].tracks)
+        assertEquals(listOf("v:0k", "v:33333", "a:6666"), parts[1].samples)
+        assertTrue(core.finish())
+        assertTrue(parts[1].stopped)
+    }
+
+    @Test
+    fun withoutSoundTheFullFileEndsAtTheSplit() {
+        val core = smallFiles()
+        core.setVideoFormat("v")
+        core.noAudio()
+        core.writeVideo(data(), 0, keyFrame = true)
+        core.writeVideo(data(), 33_333, keyFrame = false)
+        core.writeVideo(data(), 66_666, keyFrame = true)
+        assertEquals(2, parts.size)
+        assertTrue(parts[0].stopped)
+        assertEquals(listOf("v:0k", "v:33333"), parts[0].samples)
+        assertEquals(listOf("v:0k"), parts[1].samples)
+    }
+
+    @Test
+    fun noLimitMeansOneFile() {
+        start()
+        var pts = 0L
+        repeat(1_000) {
+            pts += frameUs
+            core.writeVideo(data(), pts, keyFrame = true)
+        }
+        assertEquals(1, parts.size)
     }
 
     /** Video and sound formats in, the first frame and the first sound sample at 0. */

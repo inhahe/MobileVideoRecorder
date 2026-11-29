@@ -14,7 +14,7 @@ interface Mp4Part<F> {
 
     fun start()
 
-    /** Writes [data] (from its position to its limit) as one sample of [track], at [ptsUs] in the file. */
+    /** Writes [data] (from its position to its limit) as one sample of [track], at [ptsUs] in this file. */
     fun write(track: Int, data: ByteBuffer, ptsUs: Long, keyFrame: Boolean)
 
     /** Ends the file, writing its index (without which nothing in it plays); throws if it can't. */
@@ -24,49 +24,76 @@ interface Mp4Part<F> {
 }
 
 /**
- * How a take's encoded picture and sound go into the MP4, in file time (microseconds from the
- * picture's first frame), apart from `MediaMuxer` so it can be tested on the JVM. Not thread-safe:
- * [AvMuxer] calls it under its lock.
+ * How a take's encoded picture and sound go into its MP4 files, in the take's time (microseconds
+ * from the picture's first frame), apart from `MediaMuxer` so it can be tested on the JVM. Not
+ * thread-safe: [AvMuxer] calls it under its lock.
  *
- * - The file starts once the picture's format and first sample are in and the sound's first
+ * - The first file starts once the picture's format and first sample are in and the sound's first
  *   sample has come, or the sound has ended without one: `MediaMuxer` takes no track once it has
  *   started, and before Android 11 it refuses to finish a file with a track that has no samples,
  *   leaving none of it playable. Samples that come before are held, copied.
  * - The sound is written behind the picture: a sound sample waits until the picture has reached
- *   its time. So at the end, sound past the picture's last frame can be left out, and the file
+ *   its time. So at the end, sound past the picture's last frame can be left out, and the take
  *   ends with both: the camera stops a moment before the sound does.
+ * - A file nearing [partLimitBytes] ends at the next keyframe, and the take goes on in a new file
+ *   from that keyframe, each file's times counting from its own start. The sound before the
+ *   keyframe's time goes to the old file, which stays open until the sound has passed it.
  *
- * @param openPart opens the file (`MediaMuxer` creates it then: a take that never starts leaves none).
+ * @param openPart opens file number `n` of the take, from 0 (`MediaMuxer` creates it then: a take
+ *   that never starts leaves no file).
  * @param frameUs one frame's length: how long the last frame lasts.
+ * @param partLimitBytes how large one file may grow; [Long.MAX_VALUE] for no limit.
  */
 class MuxCore<F>(
-    private val openPart: () -> Mp4Part<F>,
+    private val openPart: (Int) -> Mp4Part<F>,
     private val frameUs: Long,
+    private val partLimitBytes: Long = Long.MAX_VALUE,
 ) {
     private class Sample(val data: ByteArray, val ptsUs: Long, val keyFrame: Boolean)
 
+    /** One file of the take, holding the take from [startUs] on. */
+    private class Part<F>(val file: Mp4Part<F>, val startUs: Long, val videoTrack: Int, val audioTrack: Int) {
+        /** Bytes written so far, with an allowance for each sample's share of the index. */
+        var bytes = 0L
+
+        fun write(track: Int, data: ByteBuffer, ptsUs: Long, keyFrame: Boolean) {
+            val size = data.remaining()
+            file.write(track, data, ptsUs - startUs, keyFrame)
+            bytes += size + INDEX_BYTES_PER_SAMPLE
+        }
+    }
+
     private var videoFormat: F? = null
     private var audioFormat: F? = null
-    /** No sound sample will come (none was encoded, or the sound was given up on). */
+    /** No (more) sound sample will come: none was encoded, or the sound was given up on. */
     private var audioEnded = false
-    private var part: Mp4Part<F>? = null
-    private var videoTrack = -1
-    private var audioTrack = -1
+    /** Whether the files have a sound track: decided when the first one starts. */
+    private var withAudio = false
+    private var current: Part<F>? = null
+    /** The file before the latest split, open until the sound has passed the split. */
+    private var closing: Part<F>? = null
+    private var splitPending = false
     private val heldVideo = ArrayDeque<Sample>()
     private var heldVideoBytes = 0L
     private val heldAudio = ArrayDeque<Sample>()
     private var finished = false
+    /** What went wrong ending a file mid-take; thrown by [finish]. */
+    private var partError: Throwable? = null
 
     /** The latest picture sample's time; -1 before the first. */
     var videoEndUs = -1L
         private set
 
-    /** Whether any picture sample has come: whether the file will hold anything. */
+    /** Whether any picture sample has come: whether the take will hold anything. */
     val hasVideo: Boolean get() = videoEndUs >= 0
+
+    /** How many files the take has opened. */
+    var parts = 0
+        private set
 
     /**
      * True when the sound's first sample was so late that the picture went on without it: the
-     * file then has no sound track, and later sound is left out.
+     * files then have no sound track, and later sound is left out.
      */
     var soundAbandoned = false
         private set
@@ -88,63 +115,63 @@ class MuxCore<F>(
         startIfReady()
     }
 
-    /** One encoded picture sample, at [ptsUs] in the file. */
+    /** One encoded picture sample, at [ptsUs] in the take. */
     fun writeVideo(data: ByteBuffer, ptsUs: Long, keyFrame: Boolean) {
         if (finished || ptsUs < 0) return
         videoEndUs = maxOf(videoEndUs, ptsUs)
-        val p = part
+        val p = current
         if (p == null) {
             val copy = copyOf(data)
             heldVideo.addLast(Sample(copy, ptsUs, keyFrame))
             heldVideoBytes += copy.size
             startIfReady()
         } else {
-            p.write(videoTrack, data, ptsUs, keyFrame)
+            if (splitPending && keyFrame && ptsUs > p.startUs) split(ptsUs)
+            val c = current!!
+            c.write(c.videoTrack, data, ptsUs, keyFrame)
+            if (c.bytes >= partLimitBytes - PART_MARGIN_BYTES) splitPending = true
         }
         flushAudio(endUs = null)
     }
 
-    /** One encoded sound sample, at [ptsUs] in the file. */
+    /** One encoded sound sample, at [ptsUs] in the take. */
     fun writeAudio(data: ByteBuffer, ptsUs: Long) {
         if (finished || ptsUs < 0 || soundAbandoned) return
-        if (part != null && audioTrack < 0) return // started with the picture alone
+        if (current != null && !withAudio) return // started with the picture alone
         heldAudio.addLast(Sample(copyOf(data), ptsUs, keyFrame = false))
         startIfReady()
         flushAudio(endUs = null)
     }
 
     /**
-     * Writes what is held (starting the file, with whatever tracks there are, if it hadn't
-     * started), leaves out the sound past the picture's end, and ends the file. Returns whether
-     * the file holds a picture; throws if it couldn't be finished. Calls after the first do nothing.
+     * Writes what is held (starting the first file, with whatever tracks there are, if it hadn't
+     * started), leaves out the sound past the picture's end, and ends the files. Returns whether
+     * they hold a picture; throws if one couldn't be finished. Calls after the first do nothing.
      */
     fun finish(): Boolean {
-        if (finished) return part != null && hasVideo
+        if (finished) return current != null && hasVideo
         try {
-            if (part == null && videoFormat != null && heldVideo.isNotEmpty()) {
+            if (current == null && videoFormat != null && heldVideo.isNotEmpty()) {
                 audioEnded = true
                 startIfReady()
             }
             flushAudio(endUs = videoEndUs + frameUs)
         } finally {
             finished = true
-            part?.let { p ->
-                try {
-                    p.stop()
-                } finally {
-                    p.release()
-                }
-            }
+            closing?.let { endPart(it) }
+            closing = null
+            current?.let { endPart(it) }
         }
-        return part != null && hasVideo
+        partError?.let { throw it }
+        return current != null && hasVideo
     }
 
     private fun startIfReady() {
-        if (part != null || finished) return
+        if (current != null || finished) return
         val video = videoFormat ?: return
         if (heldVideo.isEmpty()) return
         val audio = audioFormat
-        val withAudio = audio != null && heldAudio.isNotEmpty()
+        withAudio = audio != null && heldAudio.isNotEmpty()
         if (!withAudio && !audioEnded) {
             // Hold the picture for the sound a while, but not for ever.
             val heldUs = heldVideo.last().ptsUs - heldVideo.first().ptsUs
@@ -153,28 +180,61 @@ class MuxCore<F>(
             audioEnded = true
         }
         if (!withAudio) heldAudio.clear()
-        val p = openPart()
-        try {
-            videoTrack = p.addTrack(video)
-            audioTrack = if (withAudio) p.addTrack(audio!!) else -1
-            p.start()
-        } catch (t: Throwable) {
-            try { p.release() } catch (_: Throwable) {}
-            throw t
-        }
-        part = p
-        for (s in heldVideo) p.write(videoTrack, ByteBuffer.wrap(s.data), s.ptsUs, s.keyFrame)
+        val p = open(startUs = 0L, video)
+        current = p
+        for (s in heldVideo) p.write(p.videoTrack, ByteBuffer.wrap(s.data), s.ptsUs, s.keyFrame)
         heldVideo.clear()
         heldVideoBytes = 0
     }
 
+    /** Opens the take's next file, from [startUs] in the take. */
+    private fun open(startUs: Long, video: F = videoFormat!!): Part<F> {
+        val file = openPart(parts)
+        try {
+            val videoTrack = file.addTrack(video)
+            val audioTrack = if (withAudio) file.addTrack(audioFormat!!) else -1
+            file.start()
+            parts++
+            return Part(file, startUs, videoTrack, audioTrack)
+        } catch (t: Throwable) {
+            try { file.release() } catch (_: Throwable) {}
+            throw t
+        }
+    }
+
     /**
-     * Writes the held sound the picture has reached. With [endUs] (finishing), writes all of it
-     * before [endUs] and leaves out the rest.
+     * Goes on in a new file from the keyframe at [atUs]. If the new file can't be opened, this
+     * throws and the take stays in the old one (which ends it: the encoder fails).
+     */
+    private fun split(atUs: Long) {
+        // Still waiting for the sound to pass the last split: it never will now.
+        closing?.let { endPart(it) }
+        closing = null
+        val next = open(atUs)
+        val old = current!!
+        current = next
+        splitPending = false
+        if (withAudio) closing = old else endPart(old)
+    }
+
+    /** Ends [part]'s file; a failure is kept for [finish] to throw, and the take goes on. */
+    private fun endPart(part: Part<F>) {
+        try {
+            part.file.stop()
+        } catch (t: Throwable) {
+            if (partError == null) partError = t
+        } finally {
+            try { part.file.release() } catch (_: Throwable) {}
+        }
+    }
+
+    /**
+     * Writes the held sound the picture has reached, each sample to the file holding its time.
+     * With [endUs] (finishing), writes all of it before [endUs] and leaves out the rest.
      */
     private fun flushAudio(endUs: Long?) {
-        val p = part ?: return
-        if (audioTrack < 0) {
+        val cur = current ?: return
+        if (!withAudio) {
             heldAudio.clear()
             return
         }
@@ -189,7 +249,18 @@ class MuxCore<F>(
                 return
             }
             heldAudio.removeFirst()
-            p.write(audioTrack, ByteBuffer.wrap(s.data), s.ptsUs, keyFrame = false)
+            val old = closing
+            if (old != null && s.ptsUs < cur.startUs) {
+                old.write(old.audioTrack, ByteBuffer.wrap(s.data), s.ptsUs, keyFrame = false)
+                continue
+            }
+            if (old != null) {
+                endPart(old) // the sound has passed the split
+                closing = null
+            }
+            // Before this file's start, with the file it belonged to already ended: nowhere to go.
+            if (s.ptsUs < cur.startUs) continue
+            cur.write(cur.audioTrack, ByteBuffer.wrap(s.data), s.ptsUs, keyFrame = false)
         }
     }
 
@@ -209,5 +280,14 @@ class MuxCore<F>(
          * has stalled (and the take will end), and memory is better spent elsewhere.
          */
         private const val MAX_AUDIO_LEAD_US = 30_000_000L
+
+        /**
+         * Room kept below a file's limit: for the index `MediaMuxer` writes at the end (a few MB
+         * for an hour), and for the picture until the next keyframe (a second, 8 MB at 60 Mbit/s).
+         */
+        const val PART_MARGIN_BYTES = 64L shl 20
+
+        /** Each sample's share of the index, at most: its size, offset, time and sync entries. */
+        private const val INDEX_BYTES_PER_SAMPLE = 32L
     }
 }

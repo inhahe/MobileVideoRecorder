@@ -54,6 +54,8 @@ class MainActivity : AppCompatActivity() {
     /** True from Stop until the files are finished, which takes a moment off the main thread. */
     private var stopping = false
     private var recordingStartedAt = 0L
+    /** When (in ms into the take) the free space was last checked. */
+    private var lastSpaceCheckMs = 0L
 
     private var cameraOpen = false
     private var format: PictureFormat? = null
@@ -416,6 +418,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val dir = settings.saveDirectoryFile()
+        val free = StorageUtil.freeBytes(dir)
+        if (free < 2 * lowSpaceBytes(f)) {
+            Toast.makeText(this, getString(R.string.storage_too_full, StorageUtil.formatBytes(free)), Toast.LENGTH_LONG).show()
+            return
+        }
         dir.mkdirs()
         val base = settings.startingBaseName()
         val (file, wavFile) = nextFiles(dir, base)
@@ -440,6 +447,7 @@ class MainActivity : AppCompatActivity() {
         settings.nextBaseName = null
         recording = rec
         recordingStartedAt = SystemClock.elapsedRealtime()
+        lastSpaceCheckMs = 0L
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         binding.spectrumView.setActive(true)
         // No picture within a few seconds: the camera isn't drawing into the encoder.
@@ -474,18 +482,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onRecordingStopped(report: VideoRecording.Report, reason: String?) {
-        val file = report.file
+        val file = report.files.firstOrNull()
         if (file == null) {
             val why = reason ?: report.error?.message ?: getString(R.string.no_picture)
             Snackbar.make(binding.screen, getString(R.string.nothing_recorded, why), Snackbar.LENGTH_LONG).show()
             return
         }
-        MediaScannerConnection.scanFile(this, listOfNotNull(file, report.wavFile).map { it.absolutePath }.toTypedArray(), null, null)
+        MediaScannerConnection.scanFile(this, (report.files + listOfNotNull(report.wavFile)).map { it.absolutePath }.toTypedArray(), null, null)
         val length = formatTime(report.durationUs / 1000)
         val lines = mutableListOf(
             if (report.wavFile != null) getString(R.string.saved_with_wav, file.name, length)
             else getString(R.string.saved, file.name, length)
         )
+        if (report.files.size > 1) {
+            lines.add(getString(R.string.saved_in_parts, report.files.drop(1).joinToString(", ") { it.name }))
+        }
         (reason ?: report.error?.let { it.message ?: it.toString() })?.let { lines.add(getString(R.string.recording_error, it)) }
         when (report.clips.clippedAt) {
             ClippedAt.INPUT -> lines.add(getString(R.string.clipped_input))
@@ -515,6 +526,13 @@ class MainActivity : AppCompatActivity() {
     private fun refreshRecordingState() {
         val rec = recording
         val ms = if (rec != null) SystemClock.elapsedRealtime() - recordingStartedAt else 0L
+        // A file whose storage fills before its end is written can't be played: stop in time.
+        if (rec != null && !stopping && ms - lastSpaceCheckMs >= SPACE_CHECK_MS) {
+            lastSpaceCheckMs = ms
+            if (StorageUtil.freeBytes(settings.saveDirectoryFile()) < lowSpaceBytes(rec.format)) {
+                stopRecording(reason = getString(R.string.storage_full))
+            }
+        }
         binding.timer.setTextIfChanged(formatTime(ms))
         binding.recordingBadge.setTextIfChanged(if (rec != null) "● " + formatTime(ms) else "")
         val now = SystemClock.elapsedRealtime()
@@ -571,9 +589,7 @@ class MainActivity : AppCompatActivity() {
 
         val f = format
         if (f != null) {
-            val wavBytes = if (settings.saveWav) spec.sampleRate.toLong() * spec.channels * 2 else 0L
-            val bytesPerSecond = f.bitrateMbps * 1_000_000L / 8 + spec.bitrateKbps * 1000L / 8 + wavBytes
-            val left = StorageUtil.freeBytes(settings.saveDirectoryFile()) / bytesPerSecond.coerceAtLeast(1)
+            val left = StorageUtil.freeBytes(settings.saveDirectoryFile()) / bytesPerSecond(f).coerceAtLeast(1)
             binding.statusText.text = getString(
                 R.string.status_line,
                 "${f.size.label.substringBefore(' ')} · ${f.fps} fps · ${f.bitrateMbps} Mbit/s",
@@ -583,6 +599,19 @@ class MainActivity : AppCompatActivity() {
         }
         refreshRecordingState()
     }
+
+    /** About how fast a take in [f], with the sound as set, fills the storage. */
+    private fun bytesPerSecond(f: PictureFormat): Long {
+        val spec = settings.audioSpec()
+        val wavBytes = if (settings.saveWav) spec.sampleRate.toLong() * spec.channels * 2 else 0L
+        return f.bitrateMbps * 1_000_000L / 8 + spec.bitrateKbps * 1000L / 8 + wavBytes
+    }
+
+    /**
+     * The free space below which a take is stopped: enough for the files' indexes and for what
+     * is still being written while the take ends (a few seconds of it).
+     */
+    private fun lowSpaceBytes(f: PictureFormat): Long = LOW_SPACE_MARGIN_BYTES + bytesPerSecond(f) * LOW_SPACE_SECONDS
 
     private fun formatTime(ms: Long): String {
         val s = ms / 1000
@@ -666,5 +695,10 @@ class MainActivity : AppCompatActivity() {
         private const val CLIP_HOLD_MS = 1500L
         /** How long the camera has to deliver the first frame once recording starts. */
         private const val PICTURE_WAIT_MS = 6000L
+
+        /** How often the free space is checked while recording. */
+        private const val SPACE_CHECK_MS = 1000L
+        private const val LOW_SPACE_MARGIN_BYTES = 64L shl 20
+        private const val LOW_SPACE_SECONDS = 5L
     }
 }

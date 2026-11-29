@@ -3,6 +3,8 @@ package com.lithic.videorecorder
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.os.Build
+import android.os.Environment
 import android.os.SystemClock
 import java.io.File
 import java.nio.ByteBuffer
@@ -17,15 +19,26 @@ import java.nio.ByteBuffer
  * Sound samples come already counted from it ([AudioCapture] lays the sound against
  * [videoStartNanos]).
  *
+ * A take longer than one file can hold here ([fileSizeLimit]) goes on in `<name>_part2.mp4`,
+ * `_part3`, ..., from a keyframe: [files] lists them.
+ *
  * @param file where the MP4 goes; created when the first samples are ready to be written.
  * @param orientationHint how far players should turn the picture (`AvTiming.orientationHint`).
  * @param fps the picture's frame rate: the last frame lasts one frame's time.
  */
-class AvMuxer(file: File, orientationHint: Int, fps: Int) {
+class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
 
     private val lock = Object()
     private val frameUs = 1_000_000L / fps
-    private val core = MuxCore(openPart = { MediaMuxerPart(file, orientationHint) }, frameUs = frameUs)
+    private val written = ArrayList<File>()
+    private val core = MuxCore(
+        openPart = { n -> partFile(n).let { f -> MediaMuxerPart(f, orientationHint).also { written.add(f) } } },
+        frameUs = frameUs,
+        partLimitBytes = fileSizeLimit(file.absoluteFile.parentFile ?: file),
+    )
+
+    /** The files the take has been written to, in order: [file], then any parts after it. */
+    val files: List<File> get() = synchronized(lock) { written.toList() }
 
     /**
      * When the first video frame was captured, on `CLOCK_MONOTONIC` (`System.nanoTime`), in
@@ -104,6 +117,31 @@ class AvMuxer(file: File, orientationHint: Int, fps: Int) {
         buffer.limit(info.offset + info.size)
         buffer.position(info.offset)
         return buffer
+    }
+
+    /** File number [n] of the take (from 0): [file], then `<name>_part<n+1>.mp4`, never one that exists. */
+    private fun partFile(n: Int): File =
+        if (n == 0) file else StorageUtil.uniqueFile(file.absoluteFile.parentFile ?: file, "${file.nameWithoutExtension}_part${n + 1}", "mp4")
+
+    companion object {
+        /** 4 GiB less a byte: the most a file with 32-bit offsets, or on FAT32, can hold. */
+        private const val MAX_32BIT_FILE = (1L shl 32) - 1
+
+        /**
+         * How large one MP4 may grow in [dir]. Before Android 11 MediaMuxer's writer used 32-bit
+         * offsets, which stop a file at 4 GiB. A removable card may be FAT32, which can't hold more
+         * either; whether it is can't be read through Android's API, so files there are kept under
+         * it too. Elsewhere there's no limit worth the name.
+         */
+        fun fileSizeLimit(dir: File): Long {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return MAX_32BIT_FILE
+            val removable = try {
+                Environment.isExternalStorageRemovable(dir)
+            } catch (_: IllegalArgumentException) {
+                false // not on shared storage at all
+            }
+            return if (removable) MAX_32BIT_FILE else Long.MAX_VALUE
+        }
     }
 }
 

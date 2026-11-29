@@ -32,8 +32,11 @@ class VideoRecording(
 
     /** What a finished recording came to. */
     class Report(
-        /** The video, or null if nothing was recorded (it is then deleted). */
-        val file: File?,
+        /**
+         * The video's files, in order: one, unless the take outgrew what a file can hold here and
+         * went on in parts. Empty if nothing was recorded (the files are then deleted).
+         */
+        val files: List<File>,
         /** The WAV copy of the sound, or null. */
         val wavFile: File?,
         val durationUs: Long,
@@ -110,11 +113,11 @@ class VideoRecording(
             muxer.hasVideo
         }
         if (!kept) {
-            file.delete()
+            muxer.files.forEach { it.delete() }
             wavFile?.delete()
         }
         return Report(
-            file = file.takeIf { kept },
+            files = if (kept) muxer.files else emptyList(),
             wavFile = wavFile?.takeIf { kept && it.exists() },
             durationUs = muxer.videoEndUs,
             clips = audio.clips,
@@ -128,7 +131,7 @@ class VideoRecording(
         try { video?.finish() } catch (_: Throwable) {}
         try { audio.stop(pictureEndUs = -1L) } catch (_: Throwable) {}
         try { muxer.finish() } catch (_: Throwable) {}
-        file.delete()
+        muxer.files.forEach { it.delete() }
         wavFile?.delete()
     }
 }

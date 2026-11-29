@@ -42,6 +42,9 @@
     <!-- After recording -->
     <string name="saved">Saved %1$s (%2$s)</string>
     <string name="saved_with_wav">Saved %1$s and its WAV (%2$s)</string>
+    <string name="saved_in_parts">Too long for one file here (4 GB at most), so it goes on in %1$s.</string>
+    <string name="storage_full">The storage was nearly full, so the recording was stopped there and saved.</string>
+    <string name="storage_too_full">Too little free space to record (%1$s left).</string>
     <string name="play">Play</string>
     <string name="recording_error">The recording stopped with an error: %1$s. What was recorded until then is saved.</string>
     <string name="nothing_recorded">Nothing was recorded: %1$s</string>
