@@ -89,7 +89,7 @@ class VideoRecording(
             discard()
             throw t
         }
-        camera.startRecording(encoder.inputSurface, onStarted = {}, onFailed = onCameraFailed)
+        camera.startRecording(encoder.inputSurface, onFailed = onCameraFailed)
     }
 
     /**

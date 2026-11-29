@@ -22,23 +22,40 @@ import java.util.concurrent.TimeUnit
  *
  * Public methods may be called from any thread; the work is posted to the camera's own.
  *
- * @param onError called on the camera's thread when the camera stops working (another app took
- *   it, it was disconnected, or it failed), with a message for the user.
+ * Sessions are replaced, not changed: one with the preview alone, one with the encoder's surface
+ * too, a new one each time. Creating a session closes the one before, but that one's callbacks
+ * may still be queued: each session belongs to a generation, and callbacks from any but the
+ * latest are ignored.
+ *
+ * @param onError called on the camera's thread when something fails, with a message for the
+ *   user and whether the camera is now closed (another app took it, it was disconnected, it
+ *   failed, or it couldn't stream the preview): then it must be opened again to record.
  */
-class CameraController(context: Context, private val onError: (String) -> Unit) {
+class CameraController(context: Context, private val onError: (message: String, closed: Boolean) -> Unit) {
 
     private val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     private val thread = HandlerThread("camera").apply { start() }
     private val handler = Handler(thread.looper)
 
     private var device: CameraDevice? = null
+    /** The latest session, once configured; null while one is being made. */
     private var session: CameraCaptureSession? = null
+    /** Counts sessions asked for (and closes): a callback from an older one is stale. */
+    private var generation = 0
+    /** Counts [open] calls: a camera that opens for an older one is closed at once. */
+    private var openGeneration = 0
+    private var opening = false
     private var previewSurface: Surface? = null
     private var recordSurface: Surface? = null
+    private var recordFailed: ((String) -> Unit)? = null
+    private var onReady: (() -> Unit)? = null
     private var format: PictureFormat? = null
     private var stabilization = false
 
-    /** Whether exposure, white balance and focus are held where they are ([setLocked]). */
+    /**
+     * Whether exposure, white balance and focus are held where they are ([setLocked]). Set at
+     * once; each session applies it when it starts.
+     */
     @Volatile
     var locked = false
         private set
@@ -48,50 +65,56 @@ class CameraController(context: Context, private val onError: (String) -> Unit) 
      * open first. [onReady] runs on the camera's thread once the preview is running.
      */
     @SuppressLint("MissingPermission") // CAMERA is checked before this is called.
-    fun open(format: PictureFormat, texture: SurfaceTexture, stabilization: Boolean, onReady: () -> Unit = {}) =
+    fun open(format: PictureFormat, texture: SurfaceTexture, stabilization: Boolean, onReady: () -> Unit = {}) {
+        locked = false
         handler.post {
             closeNow()
             this.format = format
             this.stabilization = stabilization
-            locked = false
+            this.onReady = onReady
             val preview = format.camera.previewSize(format.size)
             texture.setDefaultBufferSize(preview.width, preview.height)
             previewSurface = Surface(texture)
+            val wanted = ++openGeneration
+            opening = true
             try {
                 manager.openCamera(format.camera.id, object : CameraDevice.StateCallback() {
                     override fun onOpened(camera: CameraDevice) {
+                        if (wanted != openGeneration) {
+                            camera.close() // closed, or opened again, while it was opening
+                            return
+                        }
+                        opening = false
                         device = camera
-                        configure(onReady) { onError("The camera could not start: $it") }
+                        configure()
                     }
 
-                    override fun onDisconnected(camera: CameraDevice) {
-                        camera.close()
-                        if (device === camera) device = null
-                        onError("The camera was taken by another app")
-                    }
+                    override fun onDisconnected(camera: CameraDevice) =
+                        lost(camera, wanted, "The camera was taken by another app")
 
-                    override fun onError(camera: CameraDevice, error: Int) {
-                        camera.close()
-                        if (device === camera) device = null
-                        onError("The camera failed (error $error)")
-                    }
+                    override fun onError(camera: CameraDevice, error: Int) =
+                        lost(camera, wanted, "The camera failed (error $error)")
                 }, handler)
             } catch (t: Throwable) {
-                onError("The camera could not be opened: ${t.message}")
+                opening = false
+                onError("The camera could not be opened: ${t.message}", true)
             }
         }
+    }
 
     /**
-     * Starts drawing into [target] (the video encoder's input surface) as well as the preview.
-     * [onStarted] or [onFailed] runs on the camera's thread.
+     * Starts drawing into [target] (the video encoder's input surface) as well as the preview; if
+     * the camera is still opening, once it has opened. [onFailed] runs on the camera's thread if
+     * that can't be done.
      */
-    fun startRecording(target: Surface, onStarted: () -> Unit, onFailed: (String) -> Unit) = handler.post {
-        if (device == null) {
+    fun startRecording(target: Surface, onFailed: (String) -> Unit) = handler.post {
+        if (device == null && !opening) {
             onFailed("The camera isn't open")
             return@post
         }
         recordSurface = target
-        configure(onStarted, onFailed)
+        recordFailed = onFailed
+        if (device != null) configure()
     }
 
     /**
@@ -109,8 +132,9 @@ class CameraController(context: Context, private val onError: (String) -> Unit) 
             try { session?.stopRepeating() } catch (_: Throwable) {}
             try { session?.abortCaptures() } catch (_: Throwable) {}
             recordSurface = null
+            recordFailed = null
             // A new session closes the old one, so once it is configured the encoder's surface is free.
-            configure(onReady = { done.countDown() }, onFailed = { done.countDown() })
+            if (device == null) done.countDown() else configure(then = { done.countDown() })
         }
         done.await(STOP_TIMEOUT_S, TimeUnit.SECONDS)
     }
@@ -118,21 +142,24 @@ class CameraController(context: Context, private val onError: (String) -> Unit) 
     /**
      * Holds exposure, white balance and focus where they are ([lock] true), or lets the camera
      * adjust them again: a video of someone talking under steady light should not change its
-     * brightness or focus as they move.
+     * brightness or focus as they move. While a session is being made, it applies this when
+     * it starts.
      */
-    fun setLocked(lock: Boolean) = handler.post {
-        val s = session ?: return@post
-        try {
-            val trigger = builder(targets()) ?: return@post
-            trigger.set(
-                CaptureRequest.CONTROL_AF_TRIGGER,
-                if (lock) CameraMetadata.CONTROL_AF_TRIGGER_START else CameraMetadata.CONTROL_AF_TRIGGER_CANCEL
-            )
-            locked = lock
-            s.capture(trigger.build(), null, handler)
-            builder(targets())?.let { s.setRepeatingRequest(it.build(), null, handler) }
-        } catch (t: Throwable) {
-            onError("The camera refused that: ${t.message}")
+    fun setLocked(lock: Boolean) {
+        locked = lock
+        handler.post {
+            val s = session ?: return@post
+            try {
+                val trigger = builder(targets()) ?: return@post
+                trigger.set(
+                    CaptureRequest.CONTROL_AF_TRIGGER,
+                    if (lock) CameraMetadata.CONTROL_AF_TRIGGER_START else CameraMetadata.CONTROL_AF_TRIGGER_CANCEL
+                )
+                s.capture(trigger.build(), null, handler)
+                builder(targets())?.let { s.setRepeatingRequest(it.build(), null, handler) }
+            } catch (t: Throwable) {
+                onError("The camera didn't take the lock: ${t.message}", false)
+            }
         }
     }
 
@@ -153,6 +180,9 @@ class CameraController(context: Context, private val onError: (String) -> Unit) 
     }
 
     private fun closeNow() {
+        generation++
+        openGeneration++
+        opening = false
         try { session?.close() } catch (_: Throwable) {}
         session = null
         try { device?.close() } catch (_: Throwable) {}
@@ -160,22 +190,50 @@ class CameraController(context: Context, private val onError: (String) -> Unit) 
         previewSurface?.release()
         previewSurface = null
         recordSurface = null
+        recordFailed = null
+        onReady = null
+    }
+
+    /**
+     * [camera], opened for [open] call number [wanted], stopped working, or failed to open: drop
+     * it and say so, unless it belongs to an older call.
+     */
+    private fun lost(camera: CameraDevice, wanted: Int, message: String) {
+        camera.close()
+        if (wanted != openGeneration) return
+        device = null
+        session = null
+        opening = false
+        generation++
+        onError(message, true)
     }
 
     private fun targets(): List<Surface> = listOfNotNull(previewSurface, recordSurface)
 
-    /** A new session for [targets], with the repeating request running; one callback or the other follows. */
+    /**
+     * A new session for [targets], with the repeating request running. [then] runs once it is
+     * running or has failed, unless a newer session replaced it first.
+     */
     @Suppress("DEPRECATION") // createCaptureSession(List): the simplest form, available back to API 26.
-    private fun configure(onReady: () -> Unit, onFailed: (String) -> Unit) {
-        val camera = device ?: return onFailed("The camera isn't open")
+    private fun configure(then: (() -> Unit)? = null) {
+        val camera = device ?: run {
+            then?.invoke()
+            return
+        }
         val surfaces = targets()
+        val forRecording = recordSurface != null
+        val gen = ++generation
+        session = null
         try {
             camera.createCaptureSession(surfaces, object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(s: CameraCaptureSession) {
-                    if (device !== camera) return
+                    if (gen != generation || device !== camera) {
+                        try { s.close() } catch (_: Throwable) {}
+                        return
+                    }
                     session = s
                     try {
-                        val request = builder(surfaces) ?: return onFailed("The camera closed")
+                        val request = builder(surfaces) ?: throw IllegalStateException("The camera closed")
                         // A new session starts its focus afresh: hold it again where it was. In
                         // continuous video focus the trigger locks at once, without a search.
                         if (locked) {
@@ -184,18 +242,37 @@ class CameraController(context: Context, private val onError: (String) -> Unit) 
                             request.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
                         }
                         s.setRepeatingRequest(request.build(), null, handler)
-                        onReady()
+                        onReady?.invoke()
+                        onReady = null
                     } catch (t: Throwable) {
-                        onFailed(t.message ?: t.toString())
+                        failed(t.message ?: t.toString(), forRecording)
                     }
+                    then?.invoke()
                 }
 
                 override fun onConfigureFailed(s: CameraCaptureSession) {
-                    onFailed("The camera can't stream this size and frame rate together with the preview")
+                    if (gen != generation) return
+                    failed("The camera can't stream this size and frame rate together with the preview", forRecording)
+                    then?.invoke()
                 }
             }, handler)
         } catch (t: Throwable) {
-            onFailed(t.message ?: t.toString())
+            failed(t.message ?: t.toString(), forRecording)
+            then?.invoke()
+        }
+    }
+
+    /**
+     * A session couldn't be made: a recording's ends ([recordFailed]; the owner then stops it,
+     * and the preview gets a session of its own again); without one, the camera is no use, so it
+     * is closed and [onError] says so.
+     */
+    private fun failed(message: String, forRecording: Boolean) {
+        if (forRecording) {
+            recordFailed?.invoke(message)
+        } else {
+            closeNow()
+            onError("The camera could not start: $message", true)
         }
     }
 

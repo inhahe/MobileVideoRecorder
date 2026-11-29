@@ -91,7 +91,7 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
         settings = Settings(this)
-        camera = CameraController(this) { message -> runOnUiThread { onCameraError(message) } }
+        camera = CameraController(this) { message, closed -> runOnUiThread { onCameraError(message, closed) } }
 
         binding.spectrumView.source = { out -> recording != null && analyzer.takeBandsInto(out) }
         binding.recordButton.setOnClickListener { onRecordPressed() }
@@ -101,7 +101,7 @@ class MainActivity : AppCompatActivity() {
         binding.flipButton.setOnClickListener { flipCamera() }
         binding.lockButton.setOnClickListener {
             camera.setLocked(!camera.locked)
-            handler.postDelayed({ refreshLockButton() }, 150)
+            refreshLockButton()
         }
         binding.inputRow.setOnClickListener { showInputPicker() }
         binding.soundValue.setOnClickListener { showRatePicker() }
@@ -199,8 +199,8 @@ class MainActivity : AppCompatActivity() {
         refreshUi()
     }
 
+    /** Closes the camera, whatever state it is in (closing a closed one does nothing). */
     private fun closeCamera() {
-        if (!cameraOpen) return
         cameraOpen = false
         thread(name = "camera-close") { camera.close() }
     }
@@ -215,9 +215,19 @@ class MainActivity : AppCompatActivity() {
         openCamera()
     }
 
-    private fun onCameraError(message: String) {
-        cameraOpen = false
-        if (recording != null) stopRecording(reason = message) else Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    /**
+     * The camera reported [message]. When it is [closed], a recording can't go on (it is stopped
+     * and saved) and the next Record opens the camera again; otherwise it was only a request the
+     * camera refused, and everything goes on.
+     */
+    private fun onCameraError(message: String, closed: Boolean) {
+        if (closed) cameraOpen = false
+        if (closed && recording != null) {
+            stopRecording(reason = message)
+        } else {
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        }
+        refreshLockButton()
     }
 
     /**
