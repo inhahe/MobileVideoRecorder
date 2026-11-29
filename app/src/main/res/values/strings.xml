@@ -44,6 +44,7 @@
     <string name="saved">Saved %1$s (%2$s)</string>
     <string name="saved_with_wav">Saved %1$s and its WAV (%2$s)</string>
     <string name="saved_in_parts">Too long for one file here (4 GB at most), so it goes on in %1$s.</string>
+    <string name="wav_elsewhere">Its WAV is in %1$s: without "All files access", Android keeps sound files out of the video\'s folder.</string>
     <string name="storage_full">The storage was nearly full, so the recording was stopped there and saved.</string>
     <string name="storage_too_full">Too little free space to record (%1$s left).</string>
     <string name="play">Play</string>

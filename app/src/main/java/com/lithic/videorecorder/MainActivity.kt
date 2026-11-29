@@ -8,7 +8,9 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaScannerConnection
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -389,17 +391,25 @@ class MainActivity : AppCompatActivity() {
     private fun cleanName(raw: String): String = raw.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
 
     /**
-     * The files the next video will be: `<name>.mp4`, and `<name>.wav` if the sound is kept as
-     * WAV too, with `_2`, `_3`, … added until neither exists, so no take overwrites another.
+     * The files the next video will be: `<name>.mp4` in [dir], and `<name>.wav` if the sound is
+     * kept as WAV too (beside it where Android allows: [wavDirectory]), with `_2`, `_3`, … added
+     * until neither exists, so no take overwrites another.
      */
     private fun nextFiles(dir: File, base: String): Pair<File, File?> {
-        val wav = settings.saveWav
+        val wavDir = if (settings.saveWav) wavDirectory(dir) else null
         val name = StorageUtil.nextAvailableName(base, "mp4") { candidate ->
-            File(dir, candidate).exists() || (wav && File(dir, candidate.removeSuffix(".mp4") + ".wav").exists())
+            File(dir, candidate).exists() || (wavDir != null && File(wavDir, candidate.removeSuffix(".mp4") + ".wav").exists())
         }
-        val video = File(dir, name)
-        return video to (if (wav) File(dir, name.removeSuffix(".mp4") + ".wav") else null)
+        return File(dir, name) to wavDir?.let { File(it, name.removeSuffix(".mp4") + ".wav") }
     }
+
+    /** Where the WAV of a video in [videoDir] goes ([SaveFolders.wavDirectory]). */
+    private fun wavDirectory(videoDir: File): File = SaveFolders.wavDirectory(
+        videoDir,
+        Environment.getExternalStorageDirectory(),
+        mayWriteAnywhere = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || PermissionUtil.hasStoragePermission(this),
+        audioFolder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Environment.DIRECTORY_RECORDINGS else Environment.DIRECTORY_MUSIC,
+    )
 
     // --- recording --------------------------------------------------------------
 
@@ -443,6 +453,7 @@ class MainActivity : AppCompatActivity() {
         // The name on the screen, which may hold the time it was shown (up to a second ago).
         val base = shownBaseName ?: settings.startingBaseName()
         val (file, wavFile) = nextFiles(dir, base)
+        wavFile?.parentFile?.mkdirs()
         val audioSource = CaptureSource.androidSource(settings.captureSource, CaptureSource.unprocessedSupported(this))
         val hint = AvTiming.orientationHint(f.camera.sensorOrientation, deviceRotation, f.camera.frontFacing)
         val rec = try {
@@ -516,6 +527,14 @@ class MainActivity : AppCompatActivity() {
         )
         if (report.files.size > 1) {
             lines.add(getString(R.string.saved_in_parts, report.files.drop(1).joinToString(", ") { it.name }))
+        }
+        report.wavFile?.parentFile?.takeIf { it != file.parentFile }?.let { wavDir ->
+            val shown = try {
+                wavDir.toRelativeString(Environment.getExternalStorageDirectory())
+            } catch (_: IllegalArgumentException) {
+                wavDir.absolutePath
+            }
+            lines.add(getString(R.string.wav_elsewhere, shown))
         }
         reason?.let { lines.add(it) }
         // The sentence ends the message itself: no second full stop.

@@ -107,6 +107,11 @@ rate the AAC encoder claims but doesn't do. The WAV, when kept, has the capture 
   `<name>_part2.mp4`, `_part3`, ..., each starting at 0 with a keyframe. The sound before the
   keyframe goes to the old file, which stays open until the sound has passed that point. The WAV
   stays one file.
+- The WAV goes beside the video, except where Android won't let the app make a sound file:
+  without "All files access" (Android 11 and later), an app may make in a shared folder only the
+  kind of file it is for, and Movies (the default folder), DCIM and Pictures take no sound. Then the
+  WAV goes to the same volume's Recordings (Music before Android 12), in a folder named as the
+  video's, and the message after the take says where (`SaveFolders.wavDirectory`).
 - A file whose storage fills before its index is written can't be played. While recording, the
   free space is checked every second; below 64 MB plus five seconds of the take's data, the take
   is stopped and saved. Record refuses to start with less than twice that.
