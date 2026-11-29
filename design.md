@@ -167,6 +167,7 @@ What the JVM tests can't reach, in the order worth checking:
 4. **Switching the input mid-take** (Input row), clapping after: the sound after the switch must
    still be in step (the gap is filled with silence).
 5. **Lock AE/AF** pressed right after Record, and Record pressed right after Flip or coming back
-   from Settings: the take must go on.
+   from Settings: the take must go on. And Lock AE/AF on, then Record: the take's first frames
+   must look as the preview did when locked (no jump in brightness or colour as it starts).
 6. **WAV without All files access:** the WAV lands in Recordings/VideoRecordings and the message
    says so.

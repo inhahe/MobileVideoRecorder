@@ -28,7 +28,16 @@ Open bugs, limits and debt, each with where it lives and what fixing it would ta
   where they were. Turning the controls (not the layout) with `OrientationEventListener` would fix
   it.
 
-- **Session switch at Record.** Starting a recording builds a new camera session with the encoder's
-  surface, so the preview pauses for a moment; the video starts after it. A persistent input
-  surface (`MediaCodec.createPersistentInputSurface`) in the session from the start would avoid it,
-  but the camera can't configure a surface that no encoder has sized yet.
+- **Session switch at Record, and Lock AE/AF across it.** Starting a recording builds a new camera
+  session with the encoder's surface, so the preview pauses for a moment and the video starts
+  after it. With Lock AE/AF on, the new session's very first request asks for the lock: on a
+  camera that keeps its exposure and white balance across sessions (as Open Camera's long use of
+  the same approach suggests most do), the take keeps the locked look; on one that restarts them,
+  it would lock at start-up values, too dark, too bright or tinted (Fable's review of 1b87d13,
+  finding 4). The fix for both is one session from the camera's opening to its closing, holding
+  the encoder's surface throughout: a persistent input surface
+  (`MediaCodec.createPersistentInputSurface`), sized by configuring the next take's encoder
+  before the session is made, and drawn into only while recording (the repeating request
+  targets it), which CameraX does too. It waits for check 5 in `design.md` (*Checking a build on
+  the phone*): whether the lock holds through the switch on this phone decides whether it is
+  worth the device-dependent risks a persistent surface brings.
