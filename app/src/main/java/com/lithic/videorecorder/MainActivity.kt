@@ -89,11 +89,15 @@ class MainActivity : AppCompatActivity() {
 
     private val requestRuntimePerms = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { afterRuntimePermissionResult() }
+    ) {
+        requesting = false
+        if (!hasCapturePermissions()) Toast.makeText(this, R.string.permissions_needed, Toast.LENGTH_LONG).show()
+        advanceSetup()
+    }
 
     private val allFilesAccessLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) { refreshUi(); maybeAskForDirectory() }
+    ) { refreshUi(); advanceSetup() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -161,21 +165,14 @@ class MainActivity : AppCompatActivity() {
         orientationListener.enable()
         handler.post(timerTick)
         permissionsAsked = false
+        storageOffered = false
         if (binding.preview.isAvailable) openCamera()
     }
 
     override fun onResume() {
         super.onResume()
-        when {
-            !settings.firstRunComplete -> showWelcome()
-            // Once each time the screen comes into view: a request Android denies by itself (the
-            // user denied it for good) resumes the screen, which must not ask again, for ever.
-            !hasCapturePermissions() && !permissionsAsked -> {
-                permissionsAsked = true
-                requestNeededPermissions()
-            }
-        }
         refreshUi()
+        advanceSetup()
     }
 
     override fun onStop() {
@@ -426,7 +423,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (!hasCapturePermissions()) {
-            requestNeededPermissions()
+            // Asked for: whatever was answered before, the user wants to record now.
+            permissionsAsked = false
+            advanceSetup()
             return
         }
         val f = format
@@ -690,49 +689,96 @@ class MainActivity : AppCompatActivity() {
 
     private fun audioManager(): AudioManager = getSystemService(AUDIO_SERVICE) as AudioManager
 
-    // --- first run and permissions ---------------------------------------------
+    // --- setting up: first run and permissions ---------------------------------
 
-    /**
-     * Whether the first-run flow has begun on this screen. It goes on through its own dialogs and
-     * results; the resume each permission result brings must not start it again on top.
-     */
+    /** Whether the welcome has been shown on this screen: the first run begins with it. */
     private var welcomeShown = false
 
     /** Whether the camera and microphone have been asked for since the screen last came into view. */
     private var permissionsAsked = false
 
-    private fun showWelcome() {
-        if (welcomeShown) return
-        welcomeShown = true
-        AlertDialog.Builder(this)
-            .setTitle(R.string.welcome_title)
-            .setMessage(R.string.welcome_message)
-            .setCancelable(false)
-            .setPositiveButton(R.string.grant_permissions) { _, _ -> requestNeededPermissions() }
-            .show()
-    }
+    /** Whether All files access has been offered since the screen last came into view. */
+    private var storageOffered = false
 
-    private fun requestNeededPermissions() {
-        val runtime = PermissionUtil.runtimePermissionsToRequest(this)
-        if (runtime.isNotEmpty()) requestRuntimePerms.launch(runtime) else afterRuntimePermissionResult()
-    }
+    /** Whether a permission request is out: its result goes on with the setting up. */
+    private var requesting = false
 
-    private fun afterRuntimePermissionResult() {
+    /** The setting-up dialog showing, if one is. */
+    private var setupDialog: AlertDialog? = null
+
+    /**
+     * Takes the next step of setting the app up, if one is due and none is under way: the
+     * welcome and, on the first run, All files access and the save folder; and, whenever they
+     * are missing, the camera and microphone. Permissions are asked for, and All files access
+     * offered, once each time the screen comes into view: Android denies a request by itself once
+     * the user has denied it for good, and the resume that brings must not ask again, for ever.
+     * Every step's dialog and result come back here, so a step left (Back, a screen that gives
+     * no result) is taken up again when the screen next comes into view, not lost.
+     */
+    private fun advanceSetup() {
+        if (setupDialog?.isShowing == true || requesting) return
+        if (supportFragmentManager.findFragmentByTag(PICKER_TAG) != null) return
+        if (!settings.firstRunComplete && !welcomeShown) {
+            welcomeShown = true
+            showSetupDialog(
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.welcome_title)
+                    .setMessage(R.string.welcome_message)
+                    .setPositiveButton(R.string.grant_permissions) { _, _ -> setupDialog = null; advanceSetup() }
+            )
+            return
+        }
         if (!hasCapturePermissions()) {
-            Toast.makeText(this, R.string.permissions_needed, Toast.LENGTH_LONG).show()
+            if (permissionsAsked) return
+            permissionsAsked = true
+            val runtime = PermissionUtil.runtimePermissionsToRequest(this)
+            if (runtime.isNotEmpty()) {
+                requesting = true
+                requestRuntimePerms.launch(runtime)
+            }
             return
         }
         openCamera()
-        if (PermissionUtil.needsAllFilesAccessScreen()) {
-            AlertDialog.Builder(this)
-                .setTitle(R.string.all_files_title)
-                .setMessage(R.string.all_files_message)
-                .setPositiveButton(R.string.open_settings) { _, _ -> openAllFilesAccess() }
-                .setNegativeButton(R.string.later) { _, _ -> maybeAskForDirectory() }
-                .show()
+        if (settings.firstRunComplete) return
+        if (PermissionUtil.needsAllFilesAccessScreen() && !storageOffered) {
+            storageOffered = true
+            showSetupDialog(
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.all_files_title)
+                    .setMessage(R.string.all_files_message)
+                    .setPositiveButton(R.string.open_settings) { _, _ -> setupDialog = null; openAllFilesAccess() }
+                    .setNegativeButton(R.string.later) { _, _ -> setupDialog = null; advanceSetup() }
+            )
             return
         }
-        maybeAskForDirectory()
+        if (settings.saveDirectory != null) {
+            settings.firstRunComplete = true
+            refreshUi()
+            return
+        }
+        showSetupDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.choose_save_folder_title)
+                .setMessage(R.string.choose_save_folder_message)
+                .setPositiveButton(R.string.choose_folder) { _, _ ->
+                    setupDialog = null
+                    DirectoryPickerDialog.new(Settings.defaultSaveDirectory().absolutePath).show(supportFragmentManager, PICKER_TAG)
+                }
+                .setNegativeButton(R.string.use_default) { _, _ ->
+                    setupDialog = null
+                    val dir = Settings.defaultSaveDirectory()
+                    dir.mkdirs()
+                    settings.saveDirectory = dir.absolutePath
+                    settings.firstRunComplete = true
+                    refreshUi()
+                }
+                .setCancelable(false)
+        )
+    }
+
+    /** Shows a step's dialog; Back on it goes on to the next step. */
+    private fun showSetupDialog(builder: AlertDialog.Builder) {
+        setupDialog = builder.setOnCancelListener { setupDialog = null; advanceSetup() }.show()
     }
 
     /** The "All files access" screen, or App info where a build has none (some TVs and cars). */
@@ -744,31 +790,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun maybeAskForDirectory() {
-        if (settings.saveDirectory != null) {
-            settings.firstRunComplete = true
-            refreshUi()
-            return
-        }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.choose_save_folder_title)
-            .setMessage(R.string.choose_save_folder_message)
-            .setPositiveButton(R.string.choose_folder) { _, _ ->
-                DirectoryPickerDialog.new(Settings.defaultSaveDirectory().absolutePath).show(supportFragmentManager, "dir_picker")
-            }
-            .setNegativeButton(R.string.use_default) { _, _ ->
-                val dir = Settings.defaultSaveDirectory()
-                dir.mkdirs()
-                settings.saveDirectory = dir.absolutePath
-                settings.firstRunComplete = true
-                refreshUi()
-            }
-            .setCancelable(false)
-            .show()
-    }
-
     companion object {
         private const val TICK_MS = 200L
+        private const val PICKER_TAG = "dir_picker"
+
         /** How long a CLIP light stays lit after the last clipped buffer. */
         private const val CLIP_HOLD_MS = 1500L
         /** How long the camera has to deliver the first frame once recording starts. */

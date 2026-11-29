@@ -14,7 +14,7 @@ recorder's own capture code, and puts the two into one MP4 itself.
 
 | File | Role |
 |---|---|
-| `MainActivity.kt` | The camera screen: preview, the sound's controls (input, sample rate, gain, clip lights, meter), the next name, Record/Stop, first-run permissions and folder. Owns the `CameraController` and the `VideoRecording` in progress. |
+| `MainActivity.kt` | The camera screen: preview, the sound's controls (input, sample rate, gain, clip lights, meter), the next name, Record/Stop, and setting up (`advanceSetup`: the welcome, camera and microphone, All files access, the folder; each step's dialog or result comes back to it, so a step left is taken up again when the screen next comes into view, and permissions are asked for once each time). Owns the `CameraController` and the `VideoRecording` in progress. |
 | `SettingsActivity.kt` | The defaults, as rows built in code; offers only what this phone's camera and encoders can do (`CameraCatalog`, `SampleRateSupport`). |
 | `Settings.kt` | SharedPreferences: picture (lens, size, fps, bitrate, stabilization), sound (rate, channels, AAC bitrate, gain, input, processing, WAV), files (folder, name pattern, next name, recent names). `audioSpec()` snaps the rate to what the AAC encoder really does. |
 | `CameraCatalog.kt` | Each camera's characteristics: sizes the camera streams *and* the H.264 encoder takes, fixed fps ranges and the stream's top rate per size, preview sizes, stabilization, continuous video focus. `PictureFormat.resolve` snaps the settings to it. |
