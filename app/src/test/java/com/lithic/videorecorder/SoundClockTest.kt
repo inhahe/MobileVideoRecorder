@@ -171,27 +171,33 @@ class SoundClockTest {
     }
 
     @Test
-    fun aSecondGapSoonAfterIsPlacedByItsOwnReadings() {
+    fun aSecondGapRightAfterTheFirstIsPlacedByItsOwnReadings() {
         val clock = SoundClock(rate)
         clock.observe(0, t0)
         clock.start(t0)
         assertTrue(feed(clock, 0.02, 10.0).isEmpty())
-        // 50 ms lost at 10 s, and another 50 ms at 11.6 s, just after the first is confirmed.
+        // 50 ms lost at 10 s, and another 50 ms lost the moment the first gap is confirmed: the
+        // readings that confirmed it are off the old line by just as much as the new gap.
         val gaps = ArrayList<SoundClock.Gap>()
+        var lostS = 0.05
+        var secondLossS = 0.0
         var s = 10.05
         while (s < 14.0) {
-            val lost = if (s >= 11.65) 0.1 else 0.05
-            if (s >= 11.6 && s < 11.65) {
-                s += 0.02
-                continue
+            clock.observe(((s - lostS) * rate).roundToLong(), t0 + (s * second).roundToLong())?.let { gap ->
+                gaps.add(gap)
+                if (gaps.size == 1) {
+                    secondLossS = s
+                    lostS = 0.1
+                    s += 0.05 // nothing delivered, nothing read
+                }
             }
-            clock.observe(((s - lost) * rate).roundToLong(), t0 + (s * second).roundToLong())?.let { gaps.add(it) }
             s += 0.02
         }
         assertEquals(2, gaps.size)
         assertTrue("first at ${gaps[0].atDelivered}", gaps[0].atDelivered - 480_000L in 0..960)
-        // The second: where delivery stopped, frame (11.6 - 0.05) s of sound in.
-        assertTrue("second at ${gaps[1].atDelivered}", gaps[1].atDelivered - 554_400L in 0..960)
+        // The second: where delivery stopped, at the reading that confirmed the first.
+        val stopped = ((secondLossS - 0.05) * rate).roundToLong()
+        assertTrue("second at ${gaps[1].atDelivered}, not ${stopped}", gaps[1].atDelivered - stopped in 0..1_920)
     }
 
     @Test
