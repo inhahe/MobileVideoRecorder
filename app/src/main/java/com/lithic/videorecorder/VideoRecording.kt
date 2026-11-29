@@ -180,8 +180,12 @@ class VideoRecording(
          * Finishes the take in progress when the app is about to die of an uncaught exception,
          * on any thread, before Android's own handler ends the process. An MP4's index is
          * written only when its take ends, and without one none of it plays: a crash an hour in
-         * would lose the hour. (The WAV is readable as it is.) A crash inside [stop] itself is
-         * left alone; one while another thread is in it waits for it. Installed once.
+         * would lose the hour. (The WAV is readable as it is.) Installed once.
+         *
+         * The take is finished on a thread of its own, and the crashed thread let end: [stop]
+         * waits for the threads it ends (capture, the encoder, the camera's), and the crashed
+         * one may be one of them. A crash while another thread is in [stop] waits for it; one
+         * inside it (the monitor let go as that thread unwinds) leaves it alone.
          */
         @Synchronized
         fun guardAgainstCrashes() {
@@ -189,13 +193,18 @@ class VideoRecording(
             guarded = true
             val previous = Thread.getDefaultUncaughtExceptionHandler()
             Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-                active?.let { take ->
-                    try {
-                        synchronized(take) { if (!take.stopping) take.stop() }
-                    } catch (_: Throwable) {
-                    }
+                val take = active
+                if (take == null) {
+                    previous?.uncaughtException(thread, error)
+                } else {
+                    Thread({
+                        try {
+                            synchronized(take) { if (!take.stopping) take.stop() }
+                        } catch (_: Throwable) {
+                        }
+                        previous?.uncaughtException(thread, error)
+                    }, "finish-on-crash").start()
                 }
-                previous?.uncaughtException(thread, error)
             }
         }
     }
