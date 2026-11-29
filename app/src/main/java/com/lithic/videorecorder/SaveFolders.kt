@@ -1,6 +1,7 @@
 package com.lithic.videorecorder
 
 import java.io.File
+import java.io.IOException
 
 /** Which folder each file of a take goes in, where Android lets this app put it. */
 object SaveFolders {
@@ -24,14 +25,28 @@ object SaveFolders {
      * @param mayWriteAnywhere whether the app may make any file anywhere: "All files access", or
      *   Android 10 and earlier.
      * @param audioFolder the shared folder for recordings: Recordings, or Music before Android 12.
+     * @param resolve a path's real form: shared storage is reached through links too
+     *   (`/storage/self/primary`, `/sdcard`), which a path's text doesn't show.
      */
-    fun wavDirectory(videoDir: File, storageRoot: File, mayWriteAnywhere: Boolean, audioFolder: String): File {
+    fun wavDirectory(
+        videoDir: File,
+        storageRoot: File,
+        mayWriteAnywhere: Boolean,
+        audioFolder: String,
+        resolve: (File) -> File = ::real,
+    ): File {
         if (mayWriteAnywhere) return videoDir
-        val dir = videoDir.absoluteFile
-        val volume = volumeOf(dir, storageRoot.absoluteFile) ?: return videoDir
+        val dir = resolve(videoDir)
+        val volume = volumeOf(dir, resolve(storageRoot)) ?: return videoDir
         val top = dir.toRelativeString(volume).substringBefore(File.separatorChar)
         if (PICTURE_FOLDERS.none { it.equals(top, ignoreCase = true) }) return videoDir
         return File(File(volume, audioFolder), dir.name)
+    }
+
+    private fun real(f: File): File = try {
+        f.canonicalFile
+    } catch (_: IOException) {
+        f.absoluteFile
     }
 
     /** The shared volume [dir] is on: [storageRoot], or a card's `/storage/<id>`; null for neither. */

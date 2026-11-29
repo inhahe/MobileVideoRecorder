@@ -43,6 +43,18 @@ class SaveFoldersTest {
     }
 
     @Test
+    fun aFolderReachedThroughALinkIsRecognised() {
+        // /storage/self/primary is a link to /storage/emulated/0: resolved, it's Movies there.
+        val alias = f("/storage/self/primary")
+        val resolve = { file: File ->
+            val path = file.absoluteFile
+            if (path.startsWith(alias)) File(root.absoluteFile, path.toRelativeString(alias)) else path
+        }
+        val wav = SaveFolders.wavDirectory(File("/storage/self/primary/Movies/Takes"), root, false, "Recordings", resolve)
+        assertEquals(f("/storage/emulated/0/Recordings/Takes"), wav)
+    }
+
+    @Test
     fun aFolderOutsideSharedStorageKeepsTheWav() {
         val elsewhere = File("/data/media/takes")
         assertEquals(elsewhere, wavDir(elsewhere))
