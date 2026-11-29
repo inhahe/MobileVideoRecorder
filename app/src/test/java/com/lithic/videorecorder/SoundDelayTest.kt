@@ -14,6 +14,7 @@ class SoundDelayTest {
     private val delay = SoundDelay(
         frameBytes,
         holdFrames = 25,
+        startFrames = 0,
         out = { data, offset, length ->
             val first = data[offset].toInt() and 0xFF
             output.add("s$first-${first + length / frameBytes}")
@@ -34,6 +35,24 @@ class SoundDelayTest {
         assertEquals(listOf("s0-10"), output) // 30 held: the oldest goes on
         delay.flush()
         assertEquals(listOf("s0-10", "s10-20", "s20-30"), output)
+    }
+
+    @Test
+    fun theStartGoesOnAtOnceAndTheHoldBuildsUpAfter() {
+        val out = ArrayList<String>()
+        val starting = SoundDelay(frameBytes, holdFrames = 25, startFrames = 15, out = { data, offset, length ->
+            val first = data[offset].toInt() and 0xFF
+            out.add("s$first-${first + length / frameBytes}")
+        }, silence = {})
+        starting.add(0, chunk(0, 10))
+        assertEquals(listOf("s0-10"), out) // at once: the MP4 waits for the first sound
+        starting.add(10, chunk(10, 10))
+        assertEquals(listOf("s0-10", "s10-20"), out) // 15 frames weren't out yet
+        starting.add(20, chunk(20, 10))
+        starting.add(30, chunk(30, 10))
+        assertEquals(listOf("s0-10", "s10-20"), out) // now held: 20 frames, within 25
+        starting.add(40, chunk(40, 10))
+        assertEquals(listOf("s0-10", "s10-20", "s20-30"), out)
     }
 
     @Test

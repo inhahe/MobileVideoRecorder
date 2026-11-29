@@ -7,14 +7,19 @@ package com.lithic.videorecorder
  *
  * Frames are counted as delivered (`AudioRecord`'s count), which is what gaps are placed by.
  *
+ * The first [startFrames] go on at once, and the hold builds up after them: the MP4 can't start
+ * until the sound's first encoded sample exists, and holds the picture in memory until then.
+ *
  * @param frameBytes the bytes of one frame (all channels).
  * @param holdFrames how much sound to hold back, in frames.
+ * @param startFrames how much sound to pass on unheld at the start, in frames.
  * @param out takes [length] bytes of sound from [offset] in an array, in order.
  * @param silence takes that many frames of silence, in order with [out].
  */
 internal class SoundDelay(
     private val frameBytes: Int,
     private val holdFrames: Long,
+    private val startFrames: Long,
     private val out: (data: ByteArray, offset: Int, length: Int) -> Unit,
     private val silence: (frames: Long) -> Unit,
 ) {
@@ -39,6 +44,8 @@ internal class SoundDelay(
     private var heldFrames = 0L
     /** Frames still to leave out of the sound released next. */
     private var dropping = 0L
+    /** Frames passed on (or left out) so far. */
+    private var released = 0L
 
     /** Takes [data] (kept, not copied), the delivered frames from [start]; passes on what is now old enough. */
     fun add(start: Long, data: ByteArray) {
@@ -95,8 +102,9 @@ internal class SoundDelay(
                 is Item.Silence -> silence(head.frames)
                 is Item.Drop -> dropping += head.frames
                 is Item.Sound -> {
-                    if (heldFrames <= keep) return
+                    if (heldFrames <= (if (released < startFrames) 0L else keep)) return
                     heldFrames -= head.frames
+                    released += head.frames
                     if (dropping >= head.frames) {
                         dropping -= head.frames
                     } else {

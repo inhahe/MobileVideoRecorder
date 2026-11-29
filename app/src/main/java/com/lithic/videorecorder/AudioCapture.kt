@@ -254,6 +254,8 @@ class AudioCapture(
         private val delay = SoundDelay(
             frameBytes,
             holdFrames = spec.sampleRate.toLong() * HOLD_BACK_SECONDS,
+            // Enough for the encoder's priming and first frames: the MP4 starts with them.
+            startFrames = spec.sampleRate.toLong() / 4,
             out = { data, offset, length -> feed(data, offset, length) },
             silence = { frames -> feedSilence(frames) },
         )

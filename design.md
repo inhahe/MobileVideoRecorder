@@ -79,7 +79,8 @@ captured sound frame's time in `TIMEBASE_MONOTONIC`.
   so the sound after it is in step again. The silence goes where the readings moved off the line
   (to within a buffer's read), not where capture is when the gap is confirmed, a second or so
   later: the sound goes into the track two seconds behind capture (`SoundDelay`), so the place is
-  still to come. A gap longer than the hold fails capture: the timing
+  still to come. Only the first quarter second goes in at once, the hold building up after it:
+  the MP4 starts with the sound's first encoded sample and holds the picture in memory until then. A gap longer than the hold fails capture: the timing
   has gone wrong. The `AudioRecord` buffer holds a second, so the capture thread (which also
   encodes and writes the WAV) can stall that long without losing anything.
 - Drift: the line's slope is the sound's real rate against the system clock, and a USB
