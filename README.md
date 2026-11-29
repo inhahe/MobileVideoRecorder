@@ -29,7 +29,9 @@ videos came out silent while Voice Recorder recorded the same mic fine.
 - **Also save the sound as WAV** (Settings): a lossless copy of the sound beside the video, starting
   and ending with the video, so it can replace the video's sound in an editor frame for frame. Without
   "All files access" Android keeps sound files out of Movies, so the WAV then goes to
-  Recordings/VideoRecordings instead, and the message after the video says so.
+  Recordings/VideoRecordings instead, and the message after the video says so. A WAV longer than
+  a WAV can be (4 GB, six hours at 48 kHz stereo) goes on in `_part2.wav`; should writing the WAV
+  fail, the video goes on.
 - **Picture:** back or front camera (**Flip**), 4K, 1080p or 720p, at the frame rates the camera
   can hold exactly (24, 25, 30, 60), with the bitrate of your choice (default: about what the
   phone's own camera uses). **Lock AE/AF** holds exposure, white balance and focus where they are,
@@ -47,6 +49,8 @@ videos came out silent while Voice Recorder recorded the same mic fine.
 - **Long takes:** where a file can't pass 4 GB (Android 10 and older, or a removable card), a
   longer take goes on in `<name>_part2.mp4`, `_part3`, ..., each starting on a keyframe, so nothing
   is lost and the parts join cleanly in an editor.
+- **Crashes:** should the app crash mid-take, it finishes the take's file first, so what was
+  recorded plays.
 - **Storage running out:** the recording is stopped and saved while there is still room to finish
   the file (a file cut off by a full disk wouldn't play), and Record says so up front when there
   is too little space to start.
@@ -58,7 +62,9 @@ the phone's system clock (the camera's own frame timestamps, and `AudioRecord`'s
 timestamps), and the sound is cut or padded to start exactly at the video's first frame. They
 stay together through the whole take: sound the input drops on the way (switching inputs, say)
 is replaced by the same length of silence, and a USB microphone whose clock runs a little fast or
-slow doesn't drift away from the picture over a long take. A phone that gives no capture
+slow doesn't drift away from the picture over a long take. The MP4's sound is also freed of the
+AAC encoder's own start-up delay (some 40 ms), which the app measures on the phone the first time
+it is used. A phone that gives no capture
 timestamps for the sound gets an estimate instead, good to some tens of milliseconds, and the
 message after the video says so.
 
