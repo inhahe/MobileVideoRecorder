@@ -216,6 +216,9 @@ class Settings(context: Context) {
     /** Keeps what a take found out about the card [key] ([cardBigFiles]). */
     fun rememberCard(key: String, bigFiles: Boolean) = prefs.edit().putBoolean(KEY_CARD_PREFIX + key, bigFiles).apply()
 
+    /** Forgets what takes found out about the card [key]: the next to reach 4 GiB finds out again. */
+    fun forgetCard(key: String) = prefs.edit().remove(KEY_CARD_PREFIX + key).apply()
+
     companion object {
         private const val KEY_CARD_PREFIX = "card_big_files_"
         /** Every [Settings]' changes to [unfinishedFiles] one at a time: each reads, then writes the set. */

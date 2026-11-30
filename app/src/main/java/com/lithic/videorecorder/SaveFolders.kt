@@ -18,6 +18,18 @@ object SaveFolders {
     }
 
     /**
+     * What is known of whether the card [dir] is on holds files of 4 GiB ([CardFiles.knownOf]),
+     * for a take there or the settings screen; null if [dir] isn't on a removable card. [dir]
+     * needn't exist yet: its nearest folder that does stands for it, on the same card.
+     */
+    fun cardKnown(dir: File, settings: Settings): CardKnown? {
+        if (!onRemovableStorage(dir)) return null
+        val there = generateSequence(dir.absoluteFile) { it.parentFile }.firstOrNull { it.exists() } ?: dir
+        val path = try { there.canonicalPath } catch (_: IOException) { there.absolutePath }
+        return CardFiles.knownOf(path, there.totalSpace, CardFiles.readMountInfo(), settings::cardBigFiles)
+    }
+
+    /**
      * The shared folders that, for an app without "All files access", Android keeps to pictures
      * and video: a sound file can't be made in them. (`Environment.DIRECTORY_MOVIES` and the rest
      * hold these names, but aren't constants, so the JVM tests would see null.)

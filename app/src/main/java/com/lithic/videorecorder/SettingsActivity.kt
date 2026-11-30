@@ -138,6 +138,9 @@ class SettingsActivity : AppCompatActivity() {
         row(R.string.setting_folder, { settings.saveDirectoryFile().absolutePath }) {
             DirectoryPickerDialog.new(settings.saveDirectoryFile().absolutePath).show(supportFragmentManager, "dir_picker")
         }
+        row(R.string.setting_card, { CardLabels.of(this, SaveFolders.cardKnown(settings.saveDirectoryFile(), settings)) }) {
+            CardLabels.offerToForget(this, SaveFolders.cardKnown(settings.saveDirectoryFile(), settings), settings::forgetCard) { refresh() }
+        }
         row(R.string.setting_reuse_name, { getString(if (settings.reuseLastFilename) R.string.on else R.string.off) }) {
             settings.reuseLastFilename = !settings.reuseLastFilename
             refresh()

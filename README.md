@@ -71,7 +71,8 @@ videos came out silent while Voice Recorder recorded the same mic fine.
   app reads which the card is as the take starts, or else tries as the take nears 4 GB, and
   remembers each card's answer; exFAT cards, most over 32 GB, keep it one file), a
   longer take goes on in `<name>_part2.mp4`, `_part3`, ..., each starting on a keyframe, so nothing
-  is lost and the parts join cleanly in an editor.
+  is lost and the parts join cleanly in an editor. Settings › *SD card* says what the app knows of
+  the save folder's card and how, and can forget what a take found.
 - **Storage running out:** the recording is stopped and saved while there is still room to finish
   the file (one cut off by a full disk plays, but would need finishing afterwards), and Record
   says so up front when there is too little space to start.
