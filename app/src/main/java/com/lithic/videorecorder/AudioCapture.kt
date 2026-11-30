@@ -66,12 +66,14 @@ class AudioCapture(
     /** How the input has clipped so far, in every buffer read: what the clip lights show. */
     val clips: ClipRecord get() = reader.clips
 
+    private val takeClipping = TakeClips(holdFrames = spec.sampleRate.toLong() * CLIP_HOLD_SECONDS)
+
     /**
-     * How the take's own sound has clipped: [clips] less what clipped in a pause, which the take
-     * leaves out. What the message after the take goes by. Written as [clips] is.
+     * How the take's own sound has clipped: [clips] less what clipped in sound the take leaves out
+     * (before its start, in a pause, past its end). What the message after the take goes by;
+     * read after [stop].
      */
-    @Volatile var takeClips: ClipRecord = ClipRecord.NONE
-        private set
+    val takeClips: ClipRecord get() = takeClipping.record
 
     /**
      * False when the device gave no capture timestamps and the sound's start was placed by when
@@ -151,14 +153,17 @@ class AudioCapture(
                 // No sound will come: the file goes on without it, which may fail in its turn.
                 try { muxer.noAudio() } catch (t2: Throwable) { keep(t2) }
             }
+            val endFrames = if (pictureEndUs >= 0) pictureEndUs * spec.sampleRate / 1_000_000L else -1L
             try {
                 wav?.let { w ->
-                    w.finish(if (pictureEndUs >= 0) pictureEndUs * spec.sampleRate / 1_000_000L else -1L)
+                    w.finish(endFrames)
                     wavError = w.error
                 }
             } catch (t: Throwable) {
                 keep(t)
             }
+            // The sound past the picture's end is cut: clipping there isn't the take's.
+            takeClipping.end(if (endFrames >= 0) endFrames else Long.MAX_VALUE)
             wavFiles.retainAll { it.exists() }
         } finally {
             releaseAll()
@@ -227,30 +232,27 @@ class AudioCapture(
         /** The pauses left out of what the hold-back passes on; made by [align]. */
         private lateinit var cut: PauseCut
 
-        private inner class Chunk(val startFrame: Long, val data: ByteArray)
+        /** The capture frame at the take's time 0, the picture's first frame; set by [align]. */
+        private var startCapture = 0L
+
+        private inner class Chunk(val startFrame: Long, val data: ByteArray, val clipped: ClipCount, val ms: Long)
 
         /** Takes [read] bytes of [buffer], the gain applied, which clipped as [clipped] says. */
         fun deliver(buffer: ByteArray, read: Int, clipped: ClipCount) {
             val startFrame = framesRead
             val frames = (read / frameBytes).toLong()
             framesRead += frames
-            if (clipped.any) {
-                // Roughly placed (a gap not yet confirmed moves it): enough to say whether it was paused.
-                val first = clock.captureFrameOf(startFrame)
-                if (pauses.keptFrames(first, first + frames).isNotEmpty()) {
-                    takeClips = takeClips.add(clipped, SystemClock.elapsedRealtime())
-                }
-            }
             val gap = readTimestamp()
             pollAac()
             if (aligned) {
                 gap?.let { correct(it) }
+                if (clipped.any) noteClipping(startFrame, frames, clipped, SystemClock.elapsedRealtime())
                 hold(startFrame, buffer.copyOf(read))
                 // The video has no sound any more: end the take, as any capture failure does.
                 aacFailure?.let { throw it }
                 return
             }
-            held.addLast(Chunk(startFrame, buffer.copyOf(read)))
+            held.addLast(Chunk(startFrame, buffer.copyOf(read), clipped, SystemClock.elapsedRealtime()))
             heldBytes += read
             // The picture is slow to start: keep only the last few seconds, which is all it can need.
             while (heldBytes > maxHeldBytes && held.size > 1) heldBytes -= held.removeFirst().data.size
@@ -297,10 +299,29 @@ class AudioCapture(
                 outSilence = { frames -> feedSilence(frames) },
             )
             if (offset < 0) feedSilence(-offset) else skipFrames = offset
+            startCapture = clock.captureFrameAt(videoStartNanos)!!
             aligned = true
-            for (chunk in held) hold(chunk.startFrame, chunk.data)
+            for (chunk in held) {
+                // No pause can have begun yet; what came before the picture's first frame is left out.
+                if (chunk.clipped.any) {
+                    takeClipping.add(chunk.startFrame - startCapture, (chunk.data.size / frameBytes).toLong(), chunk.clipped, chunk.ms)
+                }
+                hold(chunk.startFrame, chunk.data)
+            }
             held.clear()
             heldBytes = 0
+        }
+
+        /**
+         * Clipping in the delivered frames from [start], [frames] of them, by where they fall in
+         * the take: placed by the gaps confirmed so far (one not yet confirmed moves it by its
+         * length), enough to say whether it was in the take.
+         */
+        private fun noteClipping(start: Long, frames: Long, clipped: ClipCount, ms: Long) {
+            val first = clock.captureFrameOf(start)
+            val kept = pauses.keptFrames(first, first + frames).firstOrNull() ?: return
+            val pausedBefore = pauses.framesBefore(kept.first) ?: return
+            takeClipping.add(kept.first - startCapture - pausedBefore, kept.last + 1 - kept.first, clipped, ms)
         }
 
         /**
@@ -383,6 +404,12 @@ class AudioCapture(
          * confirmed (two half-second windows, and the one it fell in).
          */
         private const val HOLD_BACK_SECONDS = 2L
+
+        /**
+         * How much of the latest sound may yet turn out to be past the picture's end, when the
+         * take ends: the camera and the video encoder stop before the sound does.
+         */
+        private const val CLIP_HOLD_SECONDS = 10
         private const val SILENCE_CHUNK_FRAMES = 4096
     }
 }

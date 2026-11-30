@@ -57,3 +57,43 @@ data class ClipRecord(val input: ClipTally = ClipTally(), val gain: ClipTally = 
         val NONE = ClipRecord()
     }
 }
+
+/**
+ * How a take's own sound clipped, for the message after it: clipping counted by where it falls in
+ * the take's sound, so that sound the take leaves out isn't reported. Before the picture's first
+ * frame (the tap on Record, say: the sound starts first), in a pause (see [Pauses.framesBefore])
+ * and past the picture's end, which is known only once the take ends: the latest [holdFrames]
+ * are held until [end]. Pure; used on the capture thread, then by [AudioCapture.stop].
+ *
+ * @param holdFrames how much of the latest sound may yet turn out past the picture's end: more
+ *   than the camera and the encoder take to stop.
+ */
+internal class TakeClips(private val holdFrames: Long) {
+    private class Clip(val at: Long, val count: ClipCount, val ms: Long)
+
+    private val recent = ArrayDeque<Clip>()
+
+    /** What has clipped in the take, as far as is known: complete after [end]. */
+    var record: ClipRecord = ClipRecord.NONE
+        private set
+
+    /**
+     * [count] in the [frames] of sound from [at], in frames from the take's start (negative:
+     * before it), found at [ms] (`elapsedRealtime()`).
+     */
+    fun add(at: Long, frames: Long, count: ClipCount, ms: Long) {
+        if (!count.any || at + frames <= 0) return
+        val clip = Clip(maxOf(at, 0L), count, ms)
+        recent.addLast(clip)
+        while (recent.first().at < clip.at - holdFrames) {
+            val old = recent.removeFirst()
+            record = record.add(old.count, old.ms)
+        }
+    }
+
+    /** The take ended at [endFrames], in frames from its start: what clipped before then counts. */
+    fun end(endFrames: Long) {
+        for (c in recent) if (c.at < endFrames) record = record.add(c.count, c.ms)
+        recent.clear()
+    }
+}
