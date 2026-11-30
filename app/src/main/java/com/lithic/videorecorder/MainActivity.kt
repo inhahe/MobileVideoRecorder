@@ -199,6 +199,7 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(timerTick)
         audioManager().unregisterAudioDeviceCallback(deviceCallback)
         orientationListener.disable()
+        handler.removeCallbacks(listenAgain)
         stopMonitor()
         // Android takes the camera from an app out of sight: end the recording now, keeping it.
         if (recording != null) stopRecording() else closeCamera()
@@ -705,8 +706,11 @@ class MainActivity : AppCompatActivity() {
 
     // --- the level before recording ---------------------------------------------
 
-    /** Listening to the input before a take, for the meter and the clip lights; null when not. */
-    private var monitor: LevelMonitor? = null
+    /** Listening to the input before a take, for the meter and the clip lights (nothing kept); null when not. */
+    private var monitor: InputReader? = null
+
+    /** Listens again after the input failed under [monitor] (audio restarted, say). */
+    private val listenAgain = Runnable { refreshMonitor() }
 
     /** What [monitor] listens with: it starts afresh when this changes. */
     private var monitorKey: String? = null
@@ -731,13 +735,29 @@ class MainActivity : AppCompatActivity() {
         val key = "${spec.sampleRate}:${spec.channels}:$source:${device?.id}"
         if (monitor != null && key == monitorKey) return
         stopMonitor()
-        val m = LevelMonitor(spec, device, source, analyzer, settings.gainDb)
+        val m = InputReader(spec, device, source, analyzer, settings.gainDb, threadName = "level-monitor")
         m.onRoutingChanged = { if (monitor === m) refreshRouting() }
-        if (m.start()) {
-            monitor = m
-            monitorKey = key
-            binding.spectrumView.setActive(true)
+        try {
+            m.open()
+            m.start(onFailed = {
+                // The input died under it (audio restarted, a mic gone): listen afresh in a
+                // moment, rather than leave the meter still for the rest of the visit.
+                runOnUiThread {
+                    if (monitor === m) {
+                        stopMonitor()
+                        handler.removeCallbacks(listenAgain)
+                        handler.postDelayed(listenAgain, MONITOR_RETRY_MS)
+                    }
+                }
+            })
+        } catch (_: Throwable) {
+            // Can't be listened to now: the next refresh tries again.
+            m.release()
+            return
         }
+        monitor = m
+        monitorKey = key
+        binding.spectrumView.setActive(true)
     }
 
     private fun stopMonitor() {
@@ -745,6 +765,7 @@ class MainActivity : AppCompatActivity() {
         monitor = null
         monitorKey = null
         m.stop()
+        m.release()
         if (recording == null) binding.spectrumView.setActive(false)
         refreshRouting()
     }
@@ -973,6 +994,8 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TICK_MS = 200L
+        /** How soon to listen again after the input failed under the meter. */
+        private const val MONITOR_RETRY_MS = 1000L
         /** How long the controls take to turn with the phone. */
         private const val TURN_MS = 250L
         /** How faint a control is drawn while it can't be used (Material's disabled opacity). */

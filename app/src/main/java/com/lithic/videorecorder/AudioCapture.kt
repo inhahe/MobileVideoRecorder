@@ -1,24 +1,18 @@
 package com.lithic.videorecorder
 
-import android.annotation.SuppressLint
 import android.media.AudioDeviceInfo
-import android.media.AudioFormat as AndroidAudioFormat
-import android.media.AudioRecord
-import android.media.AudioRouting
 import android.media.AudioTimestamp
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.SystemClock
 import java.io.File
-import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.min
 
 /**
- * The sound of a video, captured as the voice recorder captures it: one `AudioRecord` reading
- * 16-bit PCM from the chosen input (a USB mic, say) at the chosen rate, the gain applied in
- * software, clipping counted, the spectrum meter fed. Android's own video recording takes the
- * sound another way, which some USB mics give nothing to.
+ * The sound of a video, captured as the voice recorder captures it: the chosen input (a USB mic,
+ * say) read at the chosen rate by an [InputReader], the gain applied in software, clipping
+ * counted, the spectrum meter fed.
  *
  * The sound is laid against the picture by time: `AudioRecord.getTimestamp` says when the frames
  * were captured, on `CLOCK_MONOTONIC`, and the sound is held until the picture's first frame
@@ -42,51 +36,35 @@ class AudioCapture(
     private val spec: AudioFormatSpec,
     private val muxer: AvMuxer,
     private val wavFile: File?,
-    private val analyzer: SpectrumAnalyzer?,
+    analyzer: SpectrumAnalyzer?,
     initialGainDb: Int,
     initialInput: AudioDeviceInfo?,
-    private val audioSource: Int,
+    audioSource: Int,
     private val aacPrimingFrames: (encoder: String) -> Int,
     private val pauses: Pauses,
 ) {
-    /** Cached linear multiplier so the capture loop never does a pow() per buffer. */
-    @Volatile private var gainLinear: Float = Gain.linear(initialGainDb)
+    private val reader = InputReader(spec, initialInput, audioSource, analyzer, initialGainDb, threadName = "audio-capture")
 
     /** Digital input gain in dB; safe to change while recording (the next buffer takes it). */
-    @Volatile var gainDb: Int = initialGainDb
-        set(value) {
-            val clamped = value.coerceIn(Gain.MIN_DB, Gain.MAX_DB)
-            field = clamped
-            gainLinear = Gain.linear(clamped)
-        }
+    var gainDb: Int
+        get() = reader.gainDb
+        set(value) { reader.gainDb = value }
 
-    /**
-     * The input to record from (a hint: see [routedInputLabel] for where capture really is).
-     * Changing it mid-recording re-routes the running stream.
-     */
-    @Volatile var preferredInput: AudioDeviceInfo? = initialInput
-        set(value) {
-            field = value
-            try { audioRecord?.setPreferredDevice(value) } catch (_: Throwable) {}
-        }
+    /** The input to record from (see [InputReader.preferredInput]). */
+    var preferredInput: AudioDeviceInfo?
+        get() = reader.preferredInput
+        set(value) { reader.preferredInput = value }
 
     /** Label of the device the sound is really coming from, or null when not capturing. */
-    val routedInputLabel: String?
-        get() = audioRecord?.routedDevice?.let { InputDevices.optionFor(it).label }
+    val routedInputLabel: String? get() = reader.routedInputLabel
 
-    /**
-     * Called (on the main thread) when Android settles or moves capture onto an input, so
-     * [routedInputLabel] is worth reading again; it asks Android for its devices.
-     */
-    @Volatile var onRoutingChanged: (() -> Unit)? = null
-    private val routingListener = AudioRouting.OnRoutingChangedListener { onRoutingChanged?.invoke() }
+    /** Called (on the main thread) when [routedInputLabel] is worth reading again. */
+    var onRoutingChanged: (() -> Unit)?
+        get() = reader.onRoutingChanged
+        set(value) { reader.onRoutingChanged = value }
 
-    /**
-     * How the input has clipped so far, in every buffer read: what the clip lights show. Written
-     * only by the capture thread, a whole record at a time.
-     */
-    @Volatile var clips: ClipRecord = ClipRecord.NONE
-        private set
+    /** How the input has clipped so far, in every buffer read: what the clip lights show. */
+    val clips: ClipRecord get() = reader.clips
 
     /**
      * How the take's own sound has clipped: [clips] less what clipped in a pause, which the take
@@ -106,13 +84,9 @@ class AudioCapture(
     /** Called on the capture thread when capture ends by itself with an error. */
     @Volatile var onCaptureFailed: (() -> Unit)? = null
 
-    @Volatile private var recording = false
-    private var worker: Thread? = null
-    private var audioRecord: AudioRecord? = null
     private var aac: AacTrack? = null
     private var wav: WavTrack? = null
     private var aligner: Aligner? = null
-    @Volatile private var failure: Throwable? = null
 
     /** The WAV's files, in order ([wavFile], then any parts after it); read after [stop]. */
     val wavFiles = ArrayList<File>()
@@ -122,8 +96,6 @@ class AudioCapture(
         private set
 
     private val frameBytes = 2 * spec.channels
-    private val channelMask =
-        if (spec.channels >= 2) AndroidAudioFormat.CHANNEL_IN_STEREO else AndroidAudioFormat.CHANNEL_IN_MONO
 
     /**
      * The sound's capture frame at [nanos], for a pause to begin or end at; null until the sound
@@ -132,26 +104,12 @@ class AudioCapture(
     fun captureFrameAt(nanos: Long): Long? = aligner?.clock?.captureFrameAt(nanos)
 
     /** Whether [t] is capture's own thread. */
-    fun runsOn(t: Thread): Boolean = t === worker
+    fun runsOn(t: Thread): Boolean = reader.runsOn(t)
 
-    @SuppressLint("MissingPermission") // RECORD_AUDIO is checked before recording starts.
+    /** Opens the input and the encoders and starts capturing; throws if any of it can't. */
     fun start() {
-        val minBuffer = AudioRecord.getMinBufferSize(spec.sampleRate, channelMask, AndroidAudioFormat.ENCODING_PCM_16BIT)
-        if (minBuffer == AudioRecord.ERROR || minBuffer == AudioRecord.ERROR_BAD_VALUE) {
-            throw IllegalStateException("Sample rate ${spec.sampleRate} not supported for capture")
-        }
-        // A second of buffer at least: capture must outlast a stall of the thread that reads it
-        // (it also encodes and writes the WAV), or the sound it loses comes out as a gap.
-        val bufferSize = maxOf(minBuffer * 2, spec.sampleRate * frameBytes)
-        val ar = AudioRecord(audioSource, spec.sampleRate, channelMask, AndroidAudioFormat.ENCODING_PCM_16BIT, bufferSize)
-        if (ar.state != AudioRecord.STATE_INITIALIZED) {
-            ar.release()
-            throw IllegalStateException("AudioRecord failed to initialise")
-        }
-        preferredInput?.let { ar.setPreferredDevice(it) }
-        ar.addOnRoutingChangedListener(routingListener, null)
-        audioRecord = ar
         try {
+            reader.open()
             aac = AacTrack(spec, muxer, aacPrimingFrames).also { it.start() }
             wav = wavFile?.let { file ->
                 val dir = file.absoluteFile.parentFile ?: file
@@ -162,34 +120,12 @@ class AudioCapture(
             releaseAll()
             throw t
         }
-
-        analyzer?.reset()
-        recording = true
-        ar.startRecording()
-        val aligner = Aligner(ar).also { this.aligner = it }
+        val aligner = Aligner().also { this.aligner = it }
         muxer.soundClock = aligner.clock
-        val loop = CaptureLoop(
-            buffer = ByteArray(CaptureLoop.readBytes(spec.sampleRate, spec.channels, bufferSize)),
-            read = { ar.read(it, 0, it.size) },
-            deliver = { buffer, read ->
-                // Gain first, so the file, the meter and the clip warnings all agree.
-                val clipped = Gain.apply(buffer, read, gainLinear)
-                if (clipped.any) clips = clips.add(clipped, SystemClock.elapsedRealtime())
-                analyzer?.push(buffer, read, spec.channels, spec.sampleRate)
-                aligner.deliver(buffer, read, clipped)
-            },
-            clearMeter = { analyzer?.reset() },
-            isRecording = { recording },
-            isPaused = { false },
+        reader.start(
+            deliver = { buffer, read, clipped -> aligner.deliver(buffer, read, clipped) },
+            onFailed = { onCaptureFailed?.invoke() },
         )
-        worker = thread(name = "audio-capture") {
-            try {
-                loop.run()
-            } catch (t: Throwable) {
-                failure = t
-            }
-            if (failure != null) onCaptureFailed?.invoke()
-        }
     }
 
     /**
@@ -199,15 +135,12 @@ class AudioCapture(
      * stopped capture, if it failed; what was captured before is kept either way.
      */
     fun stop(pictureEndUs: Long) {
-        recording = false
-        worker?.join()
-        worker = null
-        var error = failure
+        reader.stop()
+        var error = reader.failure
         fun keep(t: Throwable) {
             if (error == null) error = t
         }
         try {
-            try { audioRecord?.stop() } catch (_: Throwable) {}
             try {
                 // The capture thread has ended: what it held back goes in now.
                 aligner?.flush()
@@ -229,7 +162,6 @@ class AudioCapture(
             wavFiles.retainAll { it.exists() }
         } finally {
             releaseAll()
-            analyzer?.reset()
         }
         error?.let { throw it }
     }
@@ -254,9 +186,7 @@ class AudioCapture(
 
     /** Lets go of everything capture holds, finished or not: the microphone, the encoder. */
     private fun releaseAll() {
-        audioRecord?.removeOnRoutingChangedListener(routingListener)
-        audioRecord?.release()
-        audioRecord = null
+        reader.release()
         aac?.release()
         aac = null
         wav = null
@@ -273,7 +203,7 @@ class AudioCapture(
      * comes out of that ([PauseCut]), where every frame's place is known. Used on the capture
      * thread, and by [flush] once it has ended.
      */
-    private inner class Aligner(private val ar: AudioRecord) {
+    private inner class Aligner {
         val clock = SoundClock(spec.sampleRate)
         private val stamp = AudioTimestamp()
         private val held = ArrayDeque<Chunk>()
@@ -334,12 +264,7 @@ class AudioCapture(
          * the buffer just read ended about now.
          */
         private fun readTimestamp(): SoundClock.Gap? {
-            val ok = try {
-                ar.getTimestamp(stamp, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS && stamp.nanoTime > 0
-            } catch (_: Throwable) {
-                false
-            }
-            if (ok) {
+            if (reader.timestamp(stamp)) {
                 timedExactly = true
                 return clock.observe(stamp.framePosition, stamp.nanoTime)
             }
