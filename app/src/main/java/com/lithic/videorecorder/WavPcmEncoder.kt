@@ -30,14 +30,13 @@ class WavPcmEncoder internal constructor(
     constructor(spec: AudioFormatSpec, outputFile: File) : this(spec, outputFile, RIFF_LIMIT)
 
     init {
-        // More than 32 bits can say, and a RIFF header's sizes would wrap.
-        require(riffLimit in 0..RIFF_LIMIT) { "riffLimit $riffLimit is past what RIFF can say" }
+        checkRiffLimit(riffLimit)
     }
 
     private var raf: RandomAccessFile? = null
 
     /** One frame's bytes, all channels. */
-    private val blockAlign = spec.channels * BITS_PER_SAMPLE / 8
+    private val blockAlign = frameBytes(spec.channels)
 
     /** Bytes of sound a second: the `fmt ` chunk's byte rate, and how often the header is kept current. */
     private val byteRate = spec.sampleRate.toLong() * blockAlign
@@ -57,6 +56,26 @@ class WavPcmEncoder internal constructor(
         raf = f
         f.setLength(0)
         f.write(header(dataBytes = null))
+    }
+
+    /**
+     * Whether this file can grow past what FAT32 holds ([FAT32_MAX_FILE]), tried by making it that
+     * long and a byte more for a moment, then as it was: Android can't say which file system a
+     * card has, and a removable card is as often exFAT, which holds files of any size, as FAT32,
+     * which refuses. Asked of a part about to reach that size, so it grows by a few bytes at most.
+     * False if the file isn't open.
+     */
+    override fun canGrowPastFat32(): Boolean {
+        val f = raf ?: return false
+        val length = f.length()
+        return try {
+            f.setLength(maxOf(length, FAT32_MAX_FILE + 1))
+            true
+        } catch (_: java.io.IOException) {
+            false // EFBIG: a FAT32 card (or no room for the byte, which comes to the same)
+        } finally {
+            try { f.setLength(length) } catch (_: java.io.IOException) {}
+        }
     }
 
     override fun write(data: ByteArray, offset: Int, length: Int) {
@@ -127,6 +146,16 @@ class WavPcmEncoder internal constructor(
         /** Whether [dataBytes] of samples make the file too large for RIFF's sizes ([riffLimit]): RF64. */
         private fun needsRf64(dataBytes: Long, riffLimit: Long): Boolean = dataBytes + HEADER_BYTES - 8 > riffLimit
 
+        /** One frame's bytes, all [channels]: 16-bit samples. */
+        fun frameBytes(channels: Int): Int = channels * BITS_PER_SAMPLE / 8
+
+        /** More than 32 bits can say, and a RIFF header's sizes would wrap. */
+        private fun checkRiffLimit(riffLimit: Long) =
+            require(riffLimit in 0..RIFF_LIMIT) { "riffLimit $riffLimit is past what RIFF can say" }
+
+        /** The most FAT32 holds in one file: 4 GiB less a byte. */
+        const val FAT32_MAX_FILE = 0xFFFFFFFFL
+
         /**
          * The 80-byte header for [dataBytes] of [channels]-channel 16-bit PCM at [sampleRate]:
          * `RIFF`, a `JUNK` chunk held for RF64, `fmt `, `data`. While [dataBytes] isn't known yet
@@ -141,7 +170,8 @@ class WavPcmEncoder internal constructor(
          * written in one call, so it is never left half-updated.
          */
         internal fun header(sampleRate: Int, channels: Int, dataBytes: Long?, riffLimit: Long = RIFF_LIMIT): ByteArray {
-            val blockAlign = channels * BITS_PER_SAMPLE / 8
+            checkRiffLimit(riffLimit)
+            val blockAlign = frameBytes(channels)
             val riffSize = dataBytes?.let { it + HEADER_BYTES - 8 }
             val rf64 = dataBytes != null && needsRf64(dataBytes, riffLimit)
             return ByteBuffer.allocate(HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN).apply {
@@ -231,7 +261,7 @@ class WavPcmEncoder internal constructor(
             val channels = b.getShort(58).toInt()
             val rate = b.getInt(60)
             if (!ours || channels <= 0 || rate <= 0) return CutOffLayout(FileState.UNKNOWN)
-            val blockAlign = channels * BITS_PER_SAMPLE / 8
+            val blockAlign = frameBytes(channels)
             val held = (f.length() - HEADER_BYTES) / blockAlign * blockAlign
             // Finished: its size says what it holds. A size it can't hold is a mark of a cut too:
             // a header pushed to the disk before the sound it counts, then a power cut.

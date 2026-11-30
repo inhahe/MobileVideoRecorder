@@ -18,6 +18,16 @@ interface Mp4Part<F> {
     fun write(track: Int, data: ByteBuffer, ptsUs: Long, keyFrame: Boolean)
 
     /**
+     * Starts finding out whether this file can grow past what FAT32 holds ([FAT32_MAX_FILE]), in
+     * order with what is being written: [growsPastFat32] says, once known. Asked of a file on a
+     * card as it nears that size.
+     */
+    fun startFat32Probe()
+
+    /** What [startFat32Probe] found: null until it has. */
+    val growsPastFat32: Boolean?
+
+    /**
      * Ends the file: it is to end with its index, which makes it an ordinary MP4. That may be
      * written in the background, after the samples: [release] waits for it. Throws what is
      * already known to have gone wrong.
@@ -30,6 +40,9 @@ interface Mp4Part<F> {
      */
     fun release()
 }
+
+/** The most FAT32 holds in one file: 4 GiB less a byte. */
+internal const val FAT32_MAX_FILE = 0xFFFFFFFFL
 
 /** The bytes from this buffer's position to its limit, copied; the buffer itself is left as it was. */
 internal fun ByteBuffer.copyRemaining(): ByteArray = ByteArray(remaining()).also { duplicate().get(it) }
@@ -46,8 +59,10 @@ internal fun ByteBuffer.copyRemaining(): ByteArray = ByteArray(remaining()).also
  * - The sound is written behind the picture: a sound sample waits until the picture has reached
  *   its time. So at the end, sound past the picture's last frame can be left out, and the take
  *   ends with both: the camera stops a moment before the sound does.
- * - A file nearing [partLimitBytes] ends at the next keyframe, and the take goes on in a new file
- *   from that keyframe, each file's times counting from its own start. The sound before the
+ * - A file nearing [partLimitBytes] (on a card that may be FAT32) ends at the next keyframe, and
+ *   the take goes on in a new file from that keyframe, each file's times counting from its own
+ *   start; unless the card holds big files after all, which the first file is asked well before
+ *   ([Mp4Part.startFat32Probe]): an exFAT card keeps the take in one. The sound before the
  *   keyframe's time goes to the old file, which stays open until the sound has passed it. A file
  *   ended mid-take is finished in the background ([Mp4Part.stop]), on whichever thread ended it
  *   (the sound's, often, which must not wait), and let go of by [finish].
@@ -86,6 +101,11 @@ class MuxCore<F>(
     /** The file before the latest split, open until the sound has passed the split. */
     private var closing: Part<F>? = null
     private var splitPending = false
+    /** The file asked whether the card holds big files, while the answer is awaited. */
+    private var probing: Part<F>? = null
+    private var probed = false
+    /** The card holds big files after all: no limit to the files. */
+    private var unlimited = false
     private val heldVideo = ArrayDeque<Sample>()
     private var heldVideoBytes = 0L
     private val heldAudio = ArrayDeque<Sample>()
@@ -150,9 +170,31 @@ class MuxCore<F>(
             if (splitPending && keyFrame && ptsUs > p.startUs) split(ptsUs)
             val c = current!!
             c.write(c.videoTrack, data, ptsUs, keyFrame)
-            if (c.bytes >= partLimitBytes - PART_MARGIN_BYTES) splitPending = true
+            if (!unlimited && partLimitBytes != Long.MAX_VALUE) nearLimit(c)
         }
         flushAudio(endUs = null)
+    }
+
+    /**
+     * As [c] nears the limit: asks it, well before ([PROBE_MARGIN_BYTES]), whether the card holds
+     * big files; goes on without a limit if so, and splits at the next keyframe once within
+     * [PART_MARGIN_BYTES] if not, or if the answer hasn't come (a FAT32 card can't be risked).
+     */
+    private fun nearLimit(c: Part<F>) {
+        if (!probed && c.bytes >= partLimitBytes - PROBE_MARGIN_BYTES) {
+            probed = true
+            probing = c
+            c.file.startFat32Probe()
+        }
+        if (probing?.file?.growsPastFat32 == true) {
+            unlimited = true
+            probing = null
+            return
+        }
+        if (c.bytes >= partLimitBytes - PART_MARGIN_BYTES) {
+            splitPending = true
+            probing = null
+        }
     }
 
     /** One encoded sound sample, at [ptsUs] in the take. */
@@ -314,6 +356,13 @@ class MuxCore<F>(
          * hour), and for the picture until the next keyframe (a second, 8 MB at 60 Mbit/s).
          */
         const val PART_MARGIN_BYTES = 64L shl 20
+
+        /**
+         * How far below a file's limit it is asked whether the card holds big files: the answer
+         * comes after what was queued to be written before it (64 MB at most), so well before the
+         * margin the split needs.
+         */
+        const val PROBE_MARGIN_BYTES = 256L shl 20
 
         /** Each sample's share of the index, at most: its size, offset, time and sync entries. */
         private const val INDEX_BYTES_PER_SAMPLE = 32L

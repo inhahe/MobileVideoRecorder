@@ -18,6 +18,16 @@ class MuxCoreTest {
         /** What [release] throws, if anything: the file couldn't be written. */
         var releaseError: Throwable? = null
 
+        /** What the card turns out to be, once asked: null for no answer yet. */
+        var grows: Boolean? = null
+        var probes = 0
+
+        override fun startFat32Probe() {
+            probes++
+        }
+
+        override val growsPastFat32: Boolean? get() = if (probes > 0) grows else null
+
         override fun addTrack(format: String): Int {
             check(!started) { "track added after start" }
             tracks.add(format)
@@ -220,6 +230,34 @@ class MuxCoreTest {
         assertEquals("disk full", error?.message)
         // The second file was let go of all the same.
         assertTrue(parts[1].stopped && parts[1].released)
+    }
+
+    @Test
+    fun aCardThatHoldsBigFilesKeepsTheTakeInOneFile() {
+        val core = smallFiles()
+        core.setVideoFormat("v")
+        core.noAudio()
+        core.writeVideo(data(), 0, keyFrame = true)
+        parts[0].grows = true // exFAT, as asked
+        repeat(10) { core.writeVideo(data(), 33_333L * (it + 1), keyFrame = true) }
+        assertEquals(1, parts.size)
+        assertEquals(1, parts[0].probes)
+    }
+
+    @Test
+    fun aFat32CardOrNoAnswerSplitsAsBefore() {
+        for (answer in listOf(false, null)) {
+            parts.clear()
+            val core = smallFiles()
+            core.setVideoFormat("v")
+            core.noAudio()
+            core.writeVideo(data(), 0, keyFrame = true)
+            parts[0].grows = answer
+            core.writeVideo(data(), 33_333, keyFrame = false)
+            core.writeVideo(data(), 66_666, keyFrame = true)
+            assertEquals("$answer", 2, parts.size)
+            assertEquals(0, parts[1].probes) // the card is asked once a take
+        }
     }
 
     @Test

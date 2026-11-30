@@ -34,7 +34,7 @@ videos came out silent while Voice Recorder recorded the same mic fine.
   "All files access" Android keeps sound files out of Movies, so the WAV then goes to
   Recordings/VideoRecordings instead, and the message after the video says so. Past 4 GB (six
   hours at 48 kHz stereo) the WAV is written as RF64, the long-file form of WAV that ffmpeg,
-  Audacity and most editors read; on an SD card, which may not hold a file that big, it goes on in
+  Audacity and most editors read; on an SD card that can't hold a file that big (FAT32), it goes on in
   `_part2.wav` instead. Should writing the WAV fail, the video goes on.
 - **Picture:** back or front camera (**Flip**), 4K, 1080p or 720p, at the frame rates the camera
   can hold exactly (24, 25, 30, 60), with the bitrate of your choice (default: about what the
@@ -67,12 +67,13 @@ videos came out silent while Voice Recorder recorded the same mic fine.
   player can skip around in it, nor every editor open it: the next time you start the app, it
   offers to finish it into an ordinary MP4, its WAV likewise, keeping everything of it that
   reached the storage.
-- **Long takes:** one file, however long. On an SD card, which may not hold a file of 4 GB, a
+- **Long takes:** one file, however long. On an SD card that can't hold a file of 4 GB (FAT32: the
+  app tries as the take nears it; exFAT cards, most over 32 GB, keep it one file), a
   longer take goes on in `<name>_part2.mp4`, `_part3`, ..., each starting on a keyframe, so nothing
   is lost and the parts join cleanly in an editor.
 - **Storage running out:** the recording is stopped and saved while there is still room to finish
-  the file (a file cut off by a full disk wouldn't play), and Record says so up front when there
-  is too little space to start.
+  the file (one cut off by a full disk plays, but would need finishing afterwards), and Record
+  says so up front when there is too little space to start.
 
 ## In sync
 

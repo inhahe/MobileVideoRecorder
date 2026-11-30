@@ -145,11 +145,14 @@ rate the AAC encoder claims but doesn't do. The WAV, when kept, has the capture 
   (`mvhd`, `tkhd` and `mdhd` hold when it was made: galleries and editors sort by it) and says
   the picture's colours in a `colr` box when the encoder's format says them (`VideoColor`, as
   Android's `ColorUtils` maps them), so players don't have to guess the range.
-- One take is one MP4, however long, unless it is saved on a removable card, which may be FAT32
-  (Android's API can't tell FAT32 from exFAT), whose files stop short of 4 GiB
-  (`AvMuxer.fileSizeLimit`). Within 64 MB of that (room for the index and for the picture until
-  the next keyframe, at most a second), the file ends at the next keyframe and the take goes on in
-  `<name>_part2.mp4`, `_part3`, ..., each starting at 0 with a keyframe. The sound before the
+- One take is one MP4, however long, unless it is saved on a FAT32 card, whose files stop short
+  of 4 GiB. Android's API can't tell FAT32 from exFAT, so on a removable card
+  (`AvMuxer.fileSizeLimit`) the first file is asked, 256 MB before that, whether it can grow past
+  it (`Mp4Part.startFat32Probe`: the file made a byte longer than FAT32 holds for a moment, in
+  order with the writes); exFAT, which most cards over 32 GB are, says yes, and the take stays
+  one file. Otherwise (or with no answer yet) within 64 MB of the limit (room for the index and
+  for the picture until the next keyframe, at most a second), the file ends at the next keyframe
+  and the take goes on in `<name>_part2.mp4`, `_part3`, ..., each starting at 0 with a keyframe. The sound before the
   keyframe goes to the old file, which stays open until the sound has passed that point.
 - The WAV (`WavTrack`) is one file however long the take: past 4 GiB (six hours of 48 kHz
   stereo), where RIFF's 32-bit sizes stop, it is finished as RF64 (EBU Tech 3306: `RF64` for
@@ -157,8 +160,9 @@ rate the AAC encoder claims but doesn't do. The WAV, when kept, has the capture 
   libsndfile, Audacity and most editors read; from 4 GiB on the header is rewritten as RF64 with
   the sizes so far every second of sound, so a take cut off past 4 GiB is RF64 already, all but
   its last second (below that, its "unknown" sizes read to the end of the file). On a removable
-  card, which may be FAT32 and hold no file of 4 GiB, it goes on in `<name>_part2.wav`, ...
-  instead. A WAV write that fails
+  card that turns out to be FAT32 (tried as the first part is about to be full:
+  `WavPcmEncoder.canGrowPastFat32`), which holds no file of 4 GiB, it goes on in
+  `<name>_part2.wav`, ... instead, each full part finished on a thread of its own. A WAV write that fails
   (a card removed) ends the WAV, keeping what it got, not the take: the WAV is a copy, and the
   video has its own sound.
 - The WAV goes beside the video, except where Android won't let the app make a sound file:

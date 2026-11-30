@@ -460,6 +460,26 @@ class Mp4Writer(
     /** Pushes what is written so far to the disk itself, after it is written. */
     private fun force() = disk.submit(0L) { channel.force(false) }
 
+    @Volatile override var growsPastFat32: Boolean? = null
+        private set
+
+    /**
+     * Tries, after what is queued before it, whether the file can grow past what FAT32 holds: made
+     * that long and a byte more for a moment, then as it was. A card's file system can't be read
+     * through Android's API, and exFAT, which most cards over 32 GB are, holds files of any size.
+     */
+    override fun startFat32Probe() = disk.submit(0L) {
+        val length = raf.length()
+        growsPastFat32 = try {
+            raf.setLength(maxOf(length, FAT32_MAX_FILE + 1))
+            true
+        } catch (_: java.io.IOException) {
+            false // EFBIG: FAT32 (or no room, which comes to the same)
+        } finally {
+            try { raf.setLength(length) } catch (_: java.io.IOException) {}
+        }
+    }
+
     /** The fragmented header's movie header: no length yet ([Mp4Finish.finalMoov] puts it in). */
     private fun Boxes.movieHeader() = box("mvhd") {
         u32(0x01000000) // version 1

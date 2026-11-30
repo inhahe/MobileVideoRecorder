@@ -9,7 +9,7 @@ import java.io.IOException
 class WavTrackTest {
 
     /** A WAV part that keeps its bytes; fails writes after [failAfter] bytes, if given. */
-    private class FakePart(val failAfter: Int? = null) : WavPart {
+    private class FakePart(val failAfter: Int? = null, val finishError: Throwable? = null) : WavPart {
         val bytes = java.io.ByteArrayOutputStream()
         var finished = false
         var aborted = false
@@ -28,8 +28,18 @@ class WavTrackTest {
             }
         }
 
+        /** What the card turns out to be, when asked. */
+        var grows = false
+        var asked = 0
+
+        override fun canGrowPastFat32(): Boolean {
+            asked++
+            return grows
+        }
+
         override fun finish() {
             finished = true
+            finishError?.let { throw it }
         }
 
         override fun abort() {
@@ -43,8 +53,30 @@ class WavTrackTest {
 
     private val parts = ArrayList<FakePart>()
 
-    private fun track(partBytes: Long = Long.MAX_VALUE, failAfter: Int? = null) =
-        WavTrack(open = { n -> assertEquals(parts.size, n); FakePart(failAfter).also { parts.add(it) } }, frameBytes = FRAME, partBytes = partBytes)
+    private fun track(partBytes: Long = Long.MAX_VALUE, failAfter: Int? = null, grows: Boolean = false) =
+        WavTrack(open = { n -> assertEquals(parts.size, n); FakePart(failAfter).also { it.grows = grows; parts.add(it) } }, frameBytes = FRAME, partBytes = partBytes)
+
+    @Test
+    fun aFullPartThatFailsToFinishEndsTheWav() {
+        // Finished on a thread of its own: what goes wrong there is still the WAV's.
+        val removed = IOException("card removed")
+        val wav = WavTrack(open = { n -> FakePart(finishError = removed.takeIf { n == 0 }).also { parts.add(it) } }, frameBytes = FRAME, partBytes = 10L * FRAME)
+        wav.start()
+        wav.write(frames(15), 0, 15 * FRAME)
+        wav.finish(-1)
+        assertEquals(removed, wav.error)
+    }
+
+    @Test
+    fun aCardThatHoldsBigFilesKeepsTheWavInOne() {
+        val wav = track(partBytes = 10L * FRAME, grows = true)
+        wav.start()
+        wav.write(frames(25), 0, 25 * FRAME)
+        wav.finish(-1)
+        assertEquals(1, wav.parts)
+        assertEquals(100, parts[0].bytes.size())
+        assertEquals(1, parts[0].asked)
+    }
 
     private fun frames(n: Int, from: Int = 0) = ByteArray(n * FRAME) { ((from * FRAME + it) % 251).toByte() }
 
@@ -55,7 +87,9 @@ class WavTrackTest {
         wav.write(frames(25), 0, 25 * FRAME)
         assertEquals(3, wav.parts)
         assertEquals(listOf(40, 40, 20), parts.map { it.bytes.size() })
-        assertTrue(parts[0].finished && parts[1].finished)
+        // Full parts are finished on a thread of their own: by the end, at the latest.
+        wav.finish(-1)
+        assertTrue(parts.all { it.finished })
         // The parts together are the sound, unbroken.
         val joined = parts.flatMap { it.bytes.toByteArray().toList() }
         assertEquals(frames(25).toList(), joined)

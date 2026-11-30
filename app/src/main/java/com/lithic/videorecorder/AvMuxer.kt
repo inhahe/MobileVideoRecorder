@@ -199,15 +199,12 @@ class AvMuxer(
     }
 
     companion object {
-        /** The most a FAT32 file holds: 4 GiB less a byte. */
-        private const val MAX_FAT32_FILE = (1L shl 32) - 1
-
         /**
          * How large one MP4 may grow in [dir]. [Mp4Writer] has 64-bit offsets, so only the file
-         * system limits it: a removable card may be FAT32, whose files stop short of 4 GiB (and
-         * whether it is can't be read through Android's API). Elsewhere there's no limit worth
-         * the name.
+         * system limits it: a removable card may be FAT32, whose files stop short of 4 GiB
+         * (whether it is can't be read through Android's API: the take tries, nearing it, and
+         * goes on in one file on exFAT). Elsewhere there's no limit worth the name.
          */
-        fun fileSizeLimit(dir: File): Long = if (SaveFolders.onRemovableStorage(dir)) MAX_FAT32_FILE else Long.MAX_VALUE
+        fun fileSizeLimit(dir: File): Long = if (SaveFolders.onRemovableStorage(dir)) FAT32_MAX_FILE else Long.MAX_VALUE
     }
 }
