@@ -141,4 +141,5 @@
     <string name="cut_off_done">Finished %1$s.</string>
     <string name="cut_off_failed">Could not finish %1$s: %2$s.</string>
     <string name="cut_off_checking">A moment: looking at a take cut off before.</string>
+    <string name="cut_off_unreachable">%1$s could not be reached (is its card in?): it will be asked about again.</string>
 </resources>

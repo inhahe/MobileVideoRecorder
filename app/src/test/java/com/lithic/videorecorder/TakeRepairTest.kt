@@ -47,6 +47,15 @@ class TakeRepairTest {
         // Its card out, say: out of reach, to be looked at again, not forgotten.
         assertEquals(FileState.UNREACHABLE, TakeRepair.inspect(missing, mounted = { false }))
         assertEquals(FileState.GONE, TakeRepair.finish(missing))
+        // The question answered with the card out: out of reach still, not gone.
+        assertEquals(FileState.UNREACHABLE, TakeRepair.finish(missing, mounted = { false }))
         assertTrue(!missing.exists())
+    }
+
+    @Test
+    fun whatIsForgottenWhatIsKeptWhatIsOffered() {
+        for (s in listOf(FileState.FINISHED, FileState.GONE, FileState.UNKNOWN)) assertEquals(s.name, TakeRepair.Fate.FORGET, TakeRepair.fate(s))
+        assertEquals(TakeRepair.Fate.KEEP, TakeRepair.fate(FileState.UNREACHABLE))
+        for (s in listOf(FileState.CUT_OFF, FileState.EMPTY)) assertEquals(s.name, TakeRepair.Fate.OFFER, TakeRepair.fate(s))
     }
 }

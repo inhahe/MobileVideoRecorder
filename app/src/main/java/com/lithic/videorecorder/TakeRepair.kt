@@ -29,14 +29,32 @@ internal object TakeRepair {
     /**
      * Finishes [file] as [inspect] says it is: one cut off made whole, one in which nothing was
      * recorded deleted (as a take that ends with nothing is), any other left alone. Returns what
-     * it was. Throws if writing fails: the file is then as playable as before.
+     * it was ([mounted] as for [inspect]). Throws if writing fails: the file is then as playable
+     * as before.
      */
-    fun finish(file: File): FileState {
-        if (!file.isFile) return FileState.GONE
+    fun finish(file: File, mounted: (File) -> Boolean = { true }): FileState {
+        if (!file.exists()) return if (mounted(file)) FileState.GONE else FileState.UNREACHABLE
+        if (!file.isFile) return FileState.UNKNOWN
         val state = if (isWav(file)) WavPcmEncoder.finishCutOff(file) else Mp4Finish.finish(file)
         if (state == FileState.EMPTY) file.delete()
         return state
     }
 
     private fun isWav(file: File) = file.extension.equals("wav", ignoreCase = true)
+
+    /** What becomes of a noted file ([Settings.unfinishedFiles]) found so. */
+    enum class Fate {
+        /** No longer noted: whole, gone, or not this app's to mend. */
+        FORGET,
+        /** Noted still, and looked at again the next time: out of reach now. */
+        KEEP,
+        /** Offered to be finished (or, empty, removed). */
+        OFFER,
+    }
+
+    fun fate(state: FileState): Fate = when (state) {
+        FileState.FINISHED, FileState.GONE, FileState.UNKNOWN -> Fate.FORGET
+        FileState.UNREACHABLE -> Fate.KEEP
+        FileState.CUT_OFF, FileState.EMPTY -> Fate.OFFER
+    }
 }

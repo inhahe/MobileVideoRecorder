@@ -71,7 +71,7 @@ class WavPcmEncoder internal constructor(
      * behind: there the unknown sizes no longer reach the end. Below it they stand.
      */
     private fun keepHeaderCurrent(f: RandomAccessFile) {
-        if (!needsRf64(written)) return
+        if (!needsRf64(written, riffLimit)) return
         if (headerSays >= 0 && written - headerSays < byteRate) return
         f.seek(0)
         f.write(header(written))
@@ -79,8 +79,6 @@ class WavPcmEncoder internal constructor(
         headerSays = written
     }
 
-    /** Whether [dataBytes] of samples make the file too large for RIFF's sizes: RF64. */
-    private fun needsRf64(dataBytes: Long): Boolean = dataBytes + HEADER_BYTES - 8 > riffLimit
 
     /**
      * Cuts the sound written so far to its first [frames] frames, if it is longer: a video's WAV
@@ -116,51 +114,62 @@ class WavPcmEncoder internal constructor(
         outputFile.delete()
     }
 
-    /**
-     * The 80-byte header for [dataBytes] of PCM: `RIFF`, a `JUNK` chunk held for RF64, `fmt `,
-     * `data`. While [dataBytes] isn't known yet (null), both sizes are [UNKNOWN_SIZE].
-     *
-     * RIFF's sizes are 32-bit, so past 4 GiB ([riffLimit]) the file is RF64 (EBU Tech 3306): `RF64`
-     * for `RIFF`, the `JUNK` chunk turned `ds64` holding the true 64-bit sizes, and both 32-bit
-     * sizes 0xFFFFFFFF. Readers that walk a WAV's chunks, as the format asks (ffmpeg, libsndfile,
-     * Media3, Python's `wave`), skip a `JUNK` chunk, so a file that never needs RF64 is an ordinary
-     * WAV to them; one that assumes the simplest WAV's 44-byte layout misreads it. The `ds64`
-     * chunk must come first, so its place is held in every file. The header is built in memory and
-     * written in one call, so it is never left half-updated.
-     */
-    internal fun header(dataBytes: Long?): ByteArray {
-        val riffSize = dataBytes?.let { it + HEADER_BYTES - 8 }
-        val rf64 = dataBytes != null && needsRf64(dataBytes)
-        return ByteBuffer.allocate(HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put((if (rf64) "RF64" else "RIFF").toByteArray(Charsets.US_ASCII))
-            putInt(if (riffSize == null || rf64) UNKNOWN_SIZE else riffSize.toInt())
-            put("WAVE".toByteArray(Charsets.US_ASCII))
-            put((if (rf64) "ds64" else "JUNK").toByteArray(Charsets.US_ASCII))
-            putInt(DS64_BYTES)
-            if (rf64) {
-                putLong(riffSize!!)
-                putLong(dataBytes!!)
-                putLong(dataBytes / blockAlign) // sample frames
-                putInt(0) // no table of other chunks' sizes
-            } else {
-                put(ByteArray(DS64_BYTES))
-            }
-            put("fmt ".toByteArray(Charsets.US_ASCII))
-            putInt(16) // fmt chunk size
-            putShort(1) // PCM
-            putShort(spec.channels.toShort())
-            putInt(spec.sampleRate)
-            putInt(byteRate.toInt())
-            putShort(blockAlign.toShort())
-            putShort(BITS_PER_SAMPLE.toShort())
-            put("data".toByteArray(Charsets.US_ASCII))
-            putInt(if (dataBytes == null || rf64) UNKNOWN_SIZE else dataBytes.toInt())
-        }.array()
-    }
+    /** The header for [dataBytes] of this file's sound (null: not known yet): see the companion's [header]. */
+    internal fun header(dataBytes: Long?): ByteArray = header(spec.sampleRate, spec.channels, dataBytes, riffLimit)
 
     companion object {
         const val HEADER_BYTES = 80
         private const val BITS_PER_SAMPLE = 16
+
+        /** The largest size RIFF's 32-bit fields can say. */
+        const val RIFF_LIMIT = 0xFFFFFFFFL
+
+        /** Whether [dataBytes] of samples make the file too large for RIFF's sizes ([riffLimit]): RF64. */
+        private fun needsRf64(dataBytes: Long, riffLimit: Long): Boolean = dataBytes + HEADER_BYTES - 8 > riffLimit
+
+        /**
+         * The 80-byte header for [dataBytes] of [channels]-channel 16-bit PCM at [sampleRate]:
+         * `RIFF`, a `JUNK` chunk held for RF64, `fmt `, `data`. While [dataBytes] isn't known yet
+         * (null), both sizes are [UNKNOWN_SIZE].
+         *
+         * RIFF's sizes are 32-bit, so past 4 GiB ([riffLimit]) the file is RF64 (EBU Tech 3306): `RF64`
+         * for `RIFF`, the `JUNK` chunk turned `ds64` holding the true 64-bit sizes, and both 32-bit
+         * sizes 0xFFFFFFFF. Readers that walk a WAV's chunks, as the format asks (ffmpeg, libsndfile,
+         * Media3, Python's `wave`), skip a `JUNK` chunk, so a file that never needs RF64 is an ordinary
+         * WAV to them; one that assumes the simplest WAV's 44-byte layout misreads it. The `ds64`
+         * chunk must come first, so its place is held in every file. The header is built in memory and
+         * written in one call, so it is never left half-updated.
+         */
+        internal fun header(sampleRate: Int, channels: Int, dataBytes: Long?, riffLimit: Long = RIFF_LIMIT): ByteArray {
+            val blockAlign = channels * BITS_PER_SAMPLE / 8
+            val riffSize = dataBytes?.let { it + HEADER_BYTES - 8 }
+            val rf64 = dataBytes != null && needsRf64(dataBytes, riffLimit)
+            return ByteBuffer.allocate(HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN).apply {
+                put((if (rf64) "RF64" else "RIFF").toByteArray(Charsets.US_ASCII))
+                putInt(if (riffSize == null || rf64) UNKNOWN_SIZE else riffSize.toInt())
+                put("WAVE".toByteArray(Charsets.US_ASCII))
+                put((if (rf64) "ds64" else "JUNK").toByteArray(Charsets.US_ASCII))
+                putInt(DS64_BYTES)
+                if (rf64) {
+                    putLong(riffSize!!)
+                    putLong(dataBytes!!)
+                    putLong(dataBytes / blockAlign) // sample frames
+                    putInt(0) // no table of other chunks' sizes
+                } else {
+                    put(ByteArray(DS64_BYTES))
+                }
+                put("fmt ".toByteArray(Charsets.US_ASCII))
+                putInt(16) // fmt chunk size
+                putShort(1) // PCM
+                putShort(channels.toShort())
+                putInt(sampleRate)
+                putInt(sampleRate * blockAlign) // byte rate
+                putShort(blockAlign.toShort())
+                putShort(BITS_PER_SAMPLE.toShort())
+                put("data".toByteArray(Charsets.US_ASCII))
+                putInt(if (dataBytes == null || rf64) UNKNOWN_SIZE else dataBytes.toInt())
+            }.array()
+        }
 
         /**
          * What [file], a WAV this app wrote, was left as: [FileState.CUT_OFF] if its take never
@@ -174,6 +183,8 @@ class WavPcmEncoder internal constructor(
             RandomAccessFile(file, "r").use { cutOffLayout(it).state }
         } catch (_: java.io.IOException) {
             FileState.UNREACHABLE
+        } catch (_: RuntimeException) {
+            FileState.UNKNOWN
         }
 
         /**
@@ -185,18 +196,17 @@ class WavPcmEncoder internal constructor(
             RandomAccessFile(file, "rw").use { f ->
                 val l = cutOffLayout(f)
                 if (l.state != FileState.CUT_OFF) return l.state
-                val spec = AudioFormatSpec(AudioFormat.M4A, l.sampleRate, 0, l.channels)
-                val blockAlign = l.channels * BITS_PER_SAMPLE / 8
-                val dataBytes = (f.length() - HEADER_BYTES) / blockAlign * blockAlign
+                val dataBytes = l.held
                 f.setLength(HEADER_BYTES + dataBytes)
                 f.seek(0)
-                f.write(WavPcmEncoder(spec, file).header(dataBytes))
+                f.write(header(l.sampleRate, l.channels, dataBytes))
                 f.fd.sync()
                 return l.state
             }
         }
 
-        private class CutOffLayout(val state: FileState, val sampleRate: Int = 0, val channels: Int = 0)
+        /** What [cutOffLayout] read: the state, the format, and the sound it holds in whole frames. */
+        private class CutOffLayout(val state: FileState, val sampleRate: Int = 0, val channels: Int = 0, val held: Long = 0)
 
         private fun cutOffLayout(f: RandomAccessFile): CutOffLayout {
             if (f.length() < HEADER_BYTES) {
@@ -223,17 +233,17 @@ class WavPcmEncoder internal constructor(
             if (!ours || channels <= 0 || rate <= 0) return CutOffLayout(FileState.UNKNOWN)
             val blockAlign = channels * BITS_PER_SAMPLE / 8
             val held = (f.length() - HEADER_BYTES) / blockAlign * blockAlign
+            // Finished: its size says what it holds. A size it can't hold is a mark of a cut too:
+            // a header pushed to the disk before the sound it counts, then a power cut.
+            val says = if (form == "RF64") b.getLong(28) else (b.getInt(76).toLong() and 0xFFFFFFFFL).takeIf { b.getInt(76) != UNKNOWN_SIZE }
             val state = when {
-                form == "RIFF" && b.getInt(76) != UNKNOWN_SIZE -> FileState.FINISHED
-                form == "RF64" && b.getLong(28) >= held -> FileState.FINISHED
+                form == "RIFF" && says != null && says <= held -> FileState.FINISHED
+                form == "RF64" && says == held -> FileState.FINISHED
                 held == 0L -> FileState.EMPTY
                 else -> FileState.CUT_OFF
             }
-            return CutOffLayout(state, rate, channels)
+            return CutOffLayout(state, rate, channels, held)
         }
-
-        /** The largest size RIFF's 32-bit fields can say. */
-        const val RIFF_LIMIT = 0xFFFFFFFFL
 
         /** The `ds64` chunk's payload, and so the `JUNK` chunk's that holds its place. */
         private const val DS64_BYTES = 28

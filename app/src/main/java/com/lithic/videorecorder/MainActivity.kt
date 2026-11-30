@@ -186,6 +186,7 @@ class MainActivity : AppCompatActivity() {
             storageOffered = false
         }
         if (binding.preview.isAvailable) openCamera()
+        startedScreen = java.lang.ref.WeakReference(this)
         checkUnfinished()
     }
 
@@ -202,6 +203,7 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(timerTick)
         audioManager().unregisterAudioDeviceCallback(deviceCallback)
         orientationListener.disable()
+        if (startedScreen?.get() === this) startedScreen = null
         handler.removeCallbacks(listenAgain)
         stopMonitor()
         // Android takes the camera from an app out of sight: end the recording now, keeping it.
@@ -730,12 +732,12 @@ class MainActivity : AppCompatActivity() {
     /** The question [offerToFinish] put, while it waits for an answer. */
     private var cutOffDialog: AlertDialog? = null
 
-    /** Whether volume [file] is on is in and readable: if so, a file not there is gone. */
-    private fun volumeMounted(file: File): Boolean = try {
+    /**
+     * Whether the volume [file] is on is in, and readable: if so, a file not there is gone. A
+     * path on no volume (a card taken out) is `MEDIA_UNKNOWN`: not mounted.
+     */
+    private fun volumeMounted(file: File): Boolean =
         Environment.getExternalStorageState(file).let { it == Environment.MEDIA_MOUNTED || it == Environment.MEDIA_MOUNTED_READ_ONLY }
-    } catch (_: IllegalArgumentException) {
-        true // not on shared storage: the app's own, always there
-    }
 
     /**
      * After a take: its files are forgotten ([Settings.unfinishedFiles]) if it ended whole; if
@@ -748,9 +750,10 @@ class MainActivity : AppCompatActivity() {
             settings.forgetUnfinished(files)
             return
         }
-        val states = files.associateWith { TakeRepair.inspect(it, ::volumeMounted) }
-        settings.forgetUnfinished(files.filter { states[it] == FileState.FINISHED || states[it] == FileState.GONE })
-        if (states.values.any { it == FileState.CUT_OFF || it == FileState.EMPTY }) unfinishedAnswered = false
+        val fates = files.associateWith { TakeRepair.fate(TakeRepair.inspect(it, ::volumeMounted)) }
+        settings.forgetUnfinished(files.filter { fates[it] == TakeRepair.Fate.FORGET })
+        // Cut off, or out of reach: the next screen looks again.
+        if (fates.values.any { it != TakeRepair.Fate.FORGET }) unfinishedAnswered = false
     }
 
     /**
@@ -762,7 +765,12 @@ class MainActivity : AppCompatActivity() {
      * are noted too, and Record waits for it ([checkingUnfinished]).
      */
     private fun checkUnfinished() {
-        if (unfinishedAnswered || checkingUnfinished || cutOffDialog != null) return
+        // Found, but not yet asked about in this screen (it was recreated, say).
+        pendingOffer?.let { (files, states) ->
+            if (cutOffDialog == null) offerToFinish(files, states)
+            return
+        }
+        if (unfinishedAnswered || checkingUnfinished) return
         if (VideoRecording.underWay || recording != null || stopping) return
         val files = settings.unfinishedFiles.map { File(it) }
         if (files.isEmpty()) {
@@ -770,13 +778,32 @@ class MainActivity : AppCompatActivity() {
             return
         }
         checkingUnfinished = true
+        val mounted = ::volumeMounted
         thread(name = "unfinished-check") {
-            val states = files.associateWith { TakeRepair.inspect(it, ::volumeMounted) }
-            val toFinish = files.filter { states[it] == FileState.CUT_OFF || states[it] == FileState.EMPTY }
-            settings.forgetUnfinished(files.filter { states[it] == FileState.FINISHED || states[it] == FileState.GONE || states[it] == FileState.UNKNOWN })
+            // A failure here must not come back at every start: then nothing more is asked.
+            val states = try {
+                files.associateWith { TakeRepair.inspect(it, mounted) }
+            } catch (_: Throwable) {
+                null
+            }
             runOnUiThread {
                 checkingUnfinished = false
-                if (toFinish.isEmpty()) unfinishedAnswered = true else offerToFinish(toFinish, states)
+                if (states == null) {
+                    unfinishedAnswered = true
+                    return@runOnUiThread
+                }
+                val fates = states.mapValues { TakeRepair.fate(it.value) }
+                settings.forgetUnfinished(files.filter { fates[it] == TakeRepair.Fate.FORGET })
+                val toFinish = files.filter { fates[it] == TakeRepair.Fate.OFFER }
+                when {
+                    // Asked in whichever screen is up now: the one that looked may be gone.
+                    toFinish.isNotEmpty() -> {
+                        pendingOffer = toFinish to states
+                        startedScreen?.get()?.checkUnfinished()
+                    }
+                    // Out of reach: looked at again the next time the screen comes up.
+                    fates.values.none { it == TakeRepair.Fate.KEEP } -> unfinishedAnswered = true
+                }
             }
         }
     }
@@ -811,18 +838,29 @@ class MainActivity : AppCompatActivity() {
 
     private fun answered() {
         unfinishedAnswered = true
+        pendingOffer = null
         cutOffDialog = null
     }
 
     /** Finishes [files] ([TakeRepair.finish]) off the main thread, and says how it went. */
     private fun finishCutOff(files: List<File>) {
         val app = applicationContext
+        val mounted = ::volumeMounted
         thread(name = "finish-cut-off") {
             val finished = ArrayList<File>()
             val failed = ArrayList<String>()
             for (f in files) {
                 try {
-                    if (TakeRepair.finish(f) == FileState.CUT_OFF) finished.add(f)
+                    when (TakeRepair.finish(f, mounted)) {
+                        FileState.CUT_OFF -> finished.add(f)
+                        FileState.UNREACHABLE -> {
+                            // Its card out since the question: asked again when it can be reached.
+                            unfinishedAnswered = false
+                            failed.add(app.getString(R.string.cut_off_unreachable, f.name))
+                            continue
+                        }
+                        else -> {}
+                    }
                     settings.forgetUnfinished(listOf(f))
                 } catch (t: Throwable) {
                     // Kept: offered again on the next start. The file plays as it did.
@@ -1176,6 +1214,12 @@ class MainActivity : AppCompatActivity() {
 
         /** Whether [checkUnfinished] is looking at the files now: Record waits for it. */
         private var checkingUnfinished = false
+
+        /** What [checkUnfinished] found to ask about, until answered: (the files, what each is). */
+        private var pendingOffer: Pair<List<File>, Map<File, FileState>>? = null
+
+        /** The screen in front, if one is: where a question found in the background is asked. */
+        private var startedScreen: java.lang.ref.WeakReference<MainActivity>? = null
 
         private const val TICK_MS = 200L
         /** How soon to listen again after the input failed under the meter, at first; and at the latest. */

@@ -329,6 +329,80 @@ class Mp4WriterTest {
     }
 
     @Test
+    fun aFinishingCutOffWhileAppendingTheIndexFinishesTheSame() {
+        // Cut off again: the last mdat cut to its whole samples, and half the index after it.
+        val file = tmp.newFile("cut-in-index.mp4")
+        writePicture(file, frames = 90, frameUs = 33_333, key = { it % 30 == 0 }).apply { stop(); release() }
+        unfinish(file)
+        val lastMdat = topBoxes(file).last { it.type == "mdat" }
+        val end = lastMdat.offset + 8 + 12L * sampleBytes
+        RandomAccessFile(file, "rw").use { f ->
+            f.setLength(end)
+            f.seek(lastMdat.offset)
+            f.writeInt((end - lastMdat.offset).toInt())
+            f.seek(end)
+            f.writeInt(5_000) // an index of 5 000 bytes, its first 100 written
+            f.write("moov".toByteArray(Charsets.US_ASCII))
+            f.write(ByteArray(92))
+        }
+        assertEquals(FileState.CUT_OFF, Mp4Finish.finish(file))
+        assertEquals(60 + 12, pictureSamples(file))
+        assertEquals(FileState.FINISHED, Mp4Finish.inspect(file))
+    }
+
+    @Test
+    fun zerosWhereAPowerCutLostTheLastWritesAreCutAway() {
+        val file = tmp.newFile("zero-tail.mp4")
+        writePicture(file, frames = 90, frameUs = 33_333, key = { it % 30 == 0 }).apply { stop(); release() }
+        unfinish(file)
+        val length = file.length()
+        file.appendBytes(ByteArray(4_096)) // the file's length kept, what was in it lost
+        assertEquals(FileState.CUT_OFF, Mp4Finish.finish(file))
+        assertEquals(90, pictureSamples(file))
+        assertTrue(file.length() < length + 4_096)
+        assertEquals(FileState.FINISHED, Mp4Finish.inspect(file))
+    }
+
+    @Test
+    fun aDamagedSizeIsNotTakenForACut() {
+        // The first moof's size says more than the whole file: read as a cut there, the take
+        // would be empty, and removed. More to cut than a cut can leave: left alone.
+        val file = tmp.newFile("damaged-size.mp4")
+        write(file, seconds = 3, finish = true)
+        unfinish(file)
+        val firstMoof = topBoxes(file).first { it.type == "moof" }
+        RandomAccessFile(file, "rw").use { f ->
+            f.seek(firstMoof.offset)
+            f.writeInt(Int.MAX_VALUE)
+        }
+        val before = file.readBytes()
+        val cutLimit = 1_000L // the file is a few kB: past this, no cut could have left it
+        assertEquals(FileState.UNKNOWN, Mp4Finish.inspect(file, maxCutBytes = cutLimit))
+        assertEquals(FileState.UNKNOWN, Mp4Finish.finish(file, maxCutBytes = cutLimit))
+        assertArrayEquals(before, file.readBytes())
+    }
+
+    @Test
+    fun aBoxTooShortForItsFieldsIsUnknownNotACrash() {
+        // A moof whose tfhd ends before its track's id, at the very end of the moof.
+        val file = tmp.newFile("short-box.mp4")
+        val w = Mp4Writer(file, 0)
+        w.addTrack(video)
+        w.start()
+        w.release()
+        val moof = Boxes().apply {
+            box("moof") {
+                box("mfhd") { u32(0); u32(1) }
+                box("traf") { box("tfhd") { u32(Mp4Finish.TFHD_DEFAULT_BASE_IS_MOOF) } }
+            }
+            box("mdat") { zeros(16) }
+        }
+        file.appendBytes(moof.array.copyOf(moof.size))
+        assertEquals(FileState.UNKNOWN, Mp4Finish.inspect(file))
+        assertEquals(FileState.UNKNOWN, Mp4Finish.finish(file))
+    }
+
+    @Test
     fun aWholeFragmentNotLaidOutAsThisAppWritesLeavesTheFileAlone() {
         val file = tmp.newFile("strange-fragment.mp4")
         write(file, seconds = 3, finish = true)

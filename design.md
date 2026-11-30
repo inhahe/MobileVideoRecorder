@@ -14,7 +14,7 @@ recorder's own capture code, and puts the two into one MP4 itself.
 
 | File | Role |
 |---|---|
-| `MainActivity.kt` | The camera screen: preview, the sound's controls (input, sample rate, gain, clip lights, meter), the next name, Record/Stop and Pause (round icons; they and the top bar's lock, flip and settings icons turn to stay upright however the phone is held, `turnButtons` by `AvTiming.buttonTurn`, the screen itself staying portrait), and setting up (`advanceSetup`: the welcome, camera and microphone, All files access, the folder; each step's dialog or result comes back to it, so a step left is taken up again when the screen next comes into view, and permissions are asked for once each time). Owns the `CameraController` and the `VideoRecording` in progress. Once a process, at its start, looks for takes the app died during (`checkUnfinished`, see *Lifecycle*). |
+| `MainActivity.kt` | The camera screen: preview, the sound's controls (input, sample rate, gain, clip lights, meter), the next name, Record/Stop and Pause (round icons; they and the top bar's lock, flip and settings icons turn to stay upright however the phone is held, `turnButtons` by `AvTiming.buttonTurn`, the screen itself staying portrait), and setting up (`advanceSetup`: the welcome, camera and microphone, All files access, the folder; each step's dialog or result comes back to it, so a step left is taken up again when the screen next comes into view, and permissions are asked for once each time). Owns the `CameraController` and the `VideoRecording` in progress. Each time it comes up, until answered, looks for takes the app died during or whose stop failed (`checkUnfinished`, see *Lifecycle*). |
 | `SettingsActivity.kt` | The defaults, as rows built in code; offers only what this phone's camera and encoders can do (`CameraCatalog`, `SampleRateSupport`). |
 | `Settings.kt` | SharedPreferences: picture (lens, size, fps, bitrate, stabilization), sound (rate, channels, AAC bitrate, gain, input, processing, WAV, the level meter before recording), files (folder, name pattern, next name, recent names), and the files of takes under way (`unfinishedFiles`: each noted as it is made, forgotten when its take ends). `audioSpec()` snaps the rate to what the AAC encoder really does. |
 | `CameraCatalog.kt` | Each camera's characteristics: sizes the camera streams *and* the H.264 encoder takes, fixed fps ranges and the stream's top rate per size, preview sizes, stabilization, continuous video focus. `PictureFormat.resolve` snaps the settings to it. |
@@ -210,10 +210,11 @@ whole; a stop that went wrong forgets only those found whole or gone, so what it
 (the storage full, say) is offered too. Each time the screen comes up, until answered in this
 process, and never while a take is under way (`VideoRecording.underWay`), whose own files are
 noted too, `MainActivity.checkUnfinished` looks at what is noted, off the main thread
-(`TakeRepair.inspect`); Record waits for it. Files whole, gone or not this app's are forgotten;
-those out of reach (a card out, access withdrawn) are kept for another time; if any were left cut
-off, or with nothing in them, a dialog names them, which must be answered (a screen recreated
-under it asks again). **Finish** makes the cut-off ones whole (`Mp4Finish.finish`: an ordinary
+(`TakeRepair.inspect`); Record waits for it. What becomes of each is `TakeRepair.fate`: files
+whole, gone or not this app's are forgotten; those out of reach (a card out, access withdrawn)
+are kept, and looked at again each time the screen comes up; if any were left cut off, or with
+nothing in them, a dialog names them, in whichever screen is up when the look ends, and it must
+be answered (a screen recreated under it asks again). **Finish** makes the cut-off ones whole (`Mp4Finish.finish`: an ordinary
 MP4, the same file Stop would have made of what reached the disk; a WAV given its true sizes) and
 removes the empty ones, then tells the gallery; **Leave as it is** forgets them. A file that
 fails to finish stays noted, and plays as it did.

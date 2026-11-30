@@ -99,6 +99,23 @@ class WavCutOffTest {
     }
 
     @Test
+    fun aWavWhoseHeaderSaysMoreThanItHoldsIsCutOff() {
+        // Its header pushed to the disk, the sound it counts not: a power cut.
+        for (limit in listOf(WavPcmEncoder.RIFF_LIMIT, 10_000L)) {
+            val wav = WavPcmEncoder(spec, file, riffLimit = limit)
+            wav.start()
+            repeat(15) { wav.write(chunk, 0, chunk.size) }
+            wav.finish()
+            val bytes = file.readBytes()
+            val lost = File(tmp.root, "lost-$limit.wav").apply { writeBytes(bytes.copyOf(bytes.size - 2 * chunk.size)) }
+            assertEquals(FileState.CUT_OFF, WavPcmEncoder.inspectCutOff(lost))
+            assertEquals(FileState.CUT_OFF, WavPcmEncoder.finishCutOff(lost))
+            assertEquals(13L * chunk.size, WavFields.read(lost.readBytes()).let { it.ds64Data ?: it.dataSize })
+            file.delete()
+        }
+    }
+
+    @Test
     fun aWavCutOffBeforeItsHeaderWasWholeIsEmpty() {
         val made = File(tmp.root, "made.wav").apply { writeBytes(ByteArray(0)) }
         assertEquals(FileState.EMPTY, WavPcmEncoder.inspectCutOff(made))
