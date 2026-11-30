@@ -190,7 +190,29 @@ class Settings(context: Context) {
     /** The effective save directory as a File, falling back to the default location. */
     fun saveDirectoryFile(): File = saveDirectory?.let { File(it) } ?: defaultSaveDirectory()
 
+    /**
+     * The files of takes under way, each from the moment it is made until its take ends (paths):
+     * what a take the app died during left behind, which the next start offers to finish
+     * ([TakeRepair]).
+     */
+    val unfinishedFiles: Set<String>
+        get() = prefs.getStringSet(KEY_UNFINISHED, null)?.toSet() ?: emptySet()
+
+    /** Adds [file] to [unfinishedFiles]. From any thread. */
+    fun addUnfinished(file: File) = synchronized(UNFINISHED_LOCK) {
+        prefs.edit().putStringSet(KEY_UNFINISHED, unfinishedFiles + file.absolutePath).apply()
+    }
+
+    /** Takes [files] out of [unfinishedFiles]: finished, or let be. From any thread. */
+    fun forgetUnfinished(files: Collection<File>) = synchronized(UNFINISHED_LOCK) {
+        val left = unfinishedFiles - files.map { it.absolutePath }.toSet()
+        prefs.edit().putStringSet(KEY_UNFINISHED, left).apply()
+    }
+
     companion object {
+        /** Every [Settings]' changes to [unfinishedFiles] one at a time: each reads, then writes the set. */
+        private val UNFINISHED_LOCK = Any()
+        private const val KEY_UNFINISHED = "unfinished_files"
         private const val KEY_FIRST_RUN_DONE = "first_run_done"
         private const val KEY_LENS_FACING = "lens_facing"
         private const val KEY_VIDEO_SIZE = "video_size"

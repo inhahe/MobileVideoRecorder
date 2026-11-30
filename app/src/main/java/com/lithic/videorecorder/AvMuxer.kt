@@ -29,6 +29,7 @@ import java.nio.ByteBuffer
  * @param fps the picture's frame rate: the last frame lasts one frame's time.
  * @param pauses the take's pauses, shared with the sound: the picture captured in one is left out.
  * @param requestKeyframe asks the video encoder for a keyframe ([PictureGate]).
+ * @param onPartMade told of each part after the first (`<name>_part2.mp4`, ...) before it is made.
  */
 class AvMuxer(
     private val file: File,
@@ -36,6 +37,7 @@ class AvMuxer(
     fps: Int,
     pauses: Pauses,
     requestKeyframe: () -> Unit,
+    private val onPartMade: (File) -> Unit = {},
 ) {
 
     private val lock = Object()
@@ -188,10 +190,10 @@ class AvMuxer(
     private fun partFile(n: Int): File {
         while (partFiles.size <= n) {
             val k = partFiles.size
-            partFiles.add(
-                if (k == 0) file
-                else StorageUtil.uniqueFile(file.absoluteFile.parentFile ?: file, "${file.nameWithoutExtension}_part${k + 1}", "mp4")
-            )
+            val part = if (k == 0) file
+            else StorageUtil.uniqueFile(file.absoluteFile.parentFile ?: file, "${file.nameWithoutExtension}_part${k + 1}", "mp4")
+            if (k > 0) onPartMade(part)
+            partFiles.add(part)
         }
         return partFiles[n]
     }

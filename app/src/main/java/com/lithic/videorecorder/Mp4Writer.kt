@@ -204,6 +204,8 @@ class Mp4Writer(
     private var started = false
     private var stopped = false
     private var moovOffset = 0L
+    /** The fragmented header as written: the final index is made from it ([Mp4Finish.finalMoov]). */
+    private var initialMoov = ByteArray(0)
     private val moofOffsets = LongList()
     private var fragments = 0
 
@@ -225,13 +227,8 @@ class Mp4Writer(
         val pending = ArrayList<Pending>()
         var pendingBytes = 0L
 
-        // The whole take, for the final index: one chunk per fragment.
-        val sizes = IntList()
-        val durations = IntList()
-        val syncSamples = IntList() // 1-based
-        val chunkOffsets = LongList()
-        val chunkCounts = IntList()
-        var firstTicks = -1L
+        /** The whole take, for the final index: one chunk per fragment. */
+        val index = SampleIndex()
 
         fun ticks(us: Long): Long = (us * timescale + 500_000L) / 1_000_000L
     }
@@ -255,8 +252,8 @@ class Mp4Writer(
         moovOffset = position
         val moov = Boxes()
         moov.box("moov") {
-            movieHeader(durationMs = 0)
-            for (t in tracks) trak(t, final = false)
+            movieHeader()
+            for (t in tracks) trak(t)
             box("mvex") {
                 for (t in tracks) box("trex") {
                     u32(0) // version, flags
@@ -268,6 +265,7 @@ class Mp4Writer(
                 }
             }
         }
+        initialMoov = moov.array.copyOf(moov.size)
         append(moov)
         force()
     }
@@ -279,7 +277,7 @@ class Mp4Writer(
         val t = tracks[track]
         val bytes = if (t.video) AnnexB.toMp4Sample(data) else data.copyRemaining()
         val ticks = t.ticks(ptsUs)
-        if (t.firstTicks < 0) t.firstTicks = ticks
+        if (t.index.firstTicks < 0) t.index.firstTicks = ticks
         if (t.video && fragmentDue(t, ptsUs, keyFrame)) writeFragment(videoNext = ticks, final = false)
         t.pending.add(Pending(bytes, ticks, keyFrame))
         t.pendingBytes += bytes.size
@@ -339,7 +337,7 @@ class Mp4Writer(
                 runs.forEachIndexed { k, run ->
                     box("traf") {
                         box("tfhd") {
-                            u32(TFHD_DEFAULT_BASE_IS_MOOF)
+                            u32(Mp4Finish.TFHD_DEFAULT_BASE_IS_MOOF)
                             u32(run.t.id)
                         }
                         box("tfdt") {
@@ -347,13 +345,13 @@ class Mp4Writer(
                             u64(run.samples.first().ticks)
                         }
                         box("trun") {
-                            u32(TRUN_FLAGS)
+                            u32(Mp4Finish.TRUN_FLAGS)
                             u32(run.samples.size)
                             u32(offsets[k])
                             run.samples.forEachIndexed { i, s ->
                                 u32(run.durations[i])
                                 u32(s.data.size)
-                                u32(if (!run.t.video || s.key) SAMPLE_SYNC else SAMPLE_NOT_SYNC)
+                                u32(if (!run.t.video || s.key) Mp4Finish.SAMPLE_SYNC else Mp4Finish.SAMPLE_NOT_SYNC)
                             }
                         }
                     }
@@ -379,12 +377,13 @@ class Mp4Writer(
         moofOffsets.add(fragmentStart)
         runs.forEachIndexed { k, run ->
             val t = run.t
-            t.chunkOffsets.add(fragmentStart + offsets[k])
-            t.chunkCounts.add(run.samples.size)
+            val index = t.index
+            index.chunkOffsets.add(fragmentStart + offsets[k])
+            index.chunkCounts.add(run.samples.size)
             run.samples.forEachIndexed { i, s ->
-                t.sizes.add(s.data.size)
-                t.durations.add(run.durations[i])
-                if (!t.video || s.key) t.syncSamples.add(t.sizes.size)
+                index.sizes.add(s.data.size)
+                index.durations.add(run.durations[i])
+                if (!t.video || s.key) index.syncSamples.add(index.sizes.size)
             }
             t.pendingBytes -= run.samples.sumOf { it.data.size.toLong() }
             t.pending.subList(0, run.samples.size).clear()
@@ -404,12 +403,7 @@ class Mp4Writer(
         if (stopped) return
         stopped = true
         writeFragment(videoNext = null, final = true)
-        val moov = Boxes()
-        moov.box("moov") {
-            movieHeader(durationMs = tracks.maxOf { movieDurationMs(it) })
-            for (t in tracks) trak(t, final = true)
-        }
-        append(moov)
+        append(Mp4Finish.finalMoov(initialMoov, tracks.associate { it.id to it.index }))
         force()
         markFree(longArrayOf(moovOffset))
         force()
@@ -466,15 +460,13 @@ class Mp4Writer(
     /** Pushes what is written so far to the disk itself, after it is written. */
     private fun force() = disk.submit(0L) { channel.force(false) }
 
-    /** The track's length in the movie's timescale (milliseconds), its start offset included. */
-    private fun movieDurationMs(t: TrackState): Long = (t.firstTicks.coerceAtLeast(0) + t.durations.sum()) * 1000L / t.timescale
-
-    private fun Boxes.movieHeader(durationMs: Long) = box("mvhd") {
+    /** The fragmented header's movie header: no length yet ([Mp4Finish.finalMoov] puts it in). */
+    private fun Boxes.movieHeader() = box("mvhd") {
         u32(0x01000000) // version 1
         u64(creationTime)
         u64(creationTime) // modified: when made
         u32(MOVIE_TIMESCALE)
-        u64(durationMs)
+        u64(0) // duration
         u32(0x00010000) // rate 1.0
         u16(0x0100) // volume 1.0
         zeros(10)
@@ -484,19 +476,17 @@ class Mp4Writer(
     }
 
     /**
-     * A track: its header, and its sample table, which is empty when not [final] (the fragments
-     * hold the samples then) and the whole take's when it is.
+     * A track as the fragmented header has it: no length yet, and an empty sample table (the
+     * fragments hold the samples). [Mp4Finish.finalMoov] makes the final one from it.
      */
-    private fun Boxes.trak(t: TrackState, final: Boolean) = box("trak") {
-        val mediaTicks = if (final) t.durations.sum() else 0L
-        val startTicks = if (final) t.firstTicks.coerceAtLeast(0) else 0L
+    private fun Boxes.trak(t: TrackState) = box("trak") {
         box("tkhd") {
             u32(0x01000003) // version 1; enabled, in the movie
             u64(creationTime)
             u64(creationTime)
             u32(t.id)
             u32(0)
-            u64(if (final) movieDurationMs(t) else 0)
+            u64(0) // duration
             zeros(8)
             u16(0) // layer
             u16(0) // alternate group
@@ -507,26 +497,13 @@ class Mp4Writer(
             u32(if (spec is Mp4Track.Video) spec.width shl 16 else 0)
             u32(if (spec is Mp4Track.Video) spec.height shl 16 else 0)
         }
-        // A track starting after time 0 (the sound in a part that began on a keyframe) waits for it.
-        if (startTicks > 0) box("edts") {
-            box("elst") {
-                u32(0x01000000) // version 1
-                u32(2)
-                u64(startTicks * MOVIE_TIMESCALE / t.timescale) // an empty edit: nothing yet
-                u64(-1L)
-                u32(0x00010000)
-                u64(mediaTicks * MOVIE_TIMESCALE / t.timescale)
-                u64(0)
-                u32(0x00010000)
-            }
-        }
         box("mdia") {
             box("mdhd") {
                 u32(0x01000000)
                 u64(creationTime)
                 u64(creationTime)
                 u32(t.timescale)
-                u64(mediaTicks)
+                u64(0) // duration
                 u16(0x55C4) // "und"
                 u16(0)
             }
@@ -559,7 +536,7 @@ class Mp4Writer(
                         u32(1)
                         sampleEntry(t.spec)
                     }
-                    if (final) sampleTables(t) else emptySampleTables()
+                    emptySampleTables()
                 }
             }
         }
@@ -570,53 +547,6 @@ class Mp4Writer(
         box("stsc") { u32(0); u32(0) }
         box("stsz") { u32(0); u32(0); u32(0) }
         box("stco") { u32(0); u32(0) }
-    }
-
-    private fun Boxes.sampleTables(t: TrackState) {
-        box("stts") {
-            // One entry per run of equal durations, (count, duration); counted first, so that a
-            // long take's million samples make no objects.
-            u32(0)
-            val d = t.durations
-            var entries = 0
-            for (i in 0 until d.size) if (i == 0 || d[i] != d[i - 1]) entries++
-            u32(entries)
-            var i = 0
-            while (i < d.size) {
-                var j = i + 1
-                while (j < d.size && d[j] == d[i]) j++
-                u32(j - i)
-                u32(d[i])
-                i = j
-            }
-        }
-        if (t.video) box("stss") {
-            u32(0)
-            u32(t.syncSamples.size)
-            for (i in 0 until t.syncSamples.size) u32(t.syncSamples[i])
-        }
-        box("stsc") {
-            u32(0)
-            // One entry per run of chunks with the same count: (first chunk, samples, description).
-            val entries = ArrayList<IntArray>()
-            for (c in 0 until t.chunkCounts.size) {
-                val count = t.chunkCounts[c]
-                if (entries.isEmpty() || entries.last()[1] != count) entries.add(intArrayOf(c + 1, count, 1))
-            }
-            u32(entries.size)
-            for (e in entries) e.forEach { u32(it) }
-        }
-        box("stsz") {
-            u32(0)
-            u32(0)
-            u32(t.sizes.size)
-            for (i in 0 until t.sizes.size) u32(t.sizes[i])
-        }
-        box("co64") {
-            u32(0)
-            u32(t.chunkOffsets.size)
-            for (i in 0 until t.chunkOffsets.size) u64(t.chunkOffsets[i])
-        }
     }
 
     private fun Boxes.sampleEntry(spec: Mp4Track) = when (spec) {
@@ -729,11 +659,6 @@ class Mp4Writer(
 
         private val FREE = "free".toByteArray(Charsets.US_ASCII)
 
-        private const val TFHD_DEFAULT_BASE_IS_MOOF = 0x020000
-        /** trun: data offset, and each sample's duration, size and flags. */
-        private const val TRUN_FLAGS = 0x000001 or 0x000100 or 0x000200 or 0x000400
-        private const val SAMPLE_SYNC = 0x02000000 // depends on no other sample
-        private const val SAMPLE_NOT_SYNC = 0x01010000 // depends on others; not a sync sample
     }
 }
 

@@ -130,4 +130,14 @@
     <string name="folder_off_limits">This folder is off-limits</string>
     <string name="no_subfolders">(no sub-folders)</string>
     <string name="no_settings_screen">This phone has no screen for that here: look in Settings › Apps › Special app access › All files access.</string>
+    <!-- A take the app died during (checkUnfinished). -->
+    <string name="cut_off_title">A take was cut off</string>
+    <string name="cut_off_message">Video Recorder stopped while recording %1$s (the app was closed, or the phone turned off). It plays as it is, up to the last second or so, but some players cannot skip around in it and some editors will not open it. Finish it now? What was recorded stays as it is.</string>
+    <string name="cut_off_empty_title">A take recorded nothing</string>
+    <string name="cut_off_empty">Nothing was recorded in %1$s: Finish removes it.</string>
+    <string name="cut_off_finish">Finish</string>
+    <string name="cut_off_remove">Remove</string>
+    <string name="cut_off_leave">Leave as it is</string>
+    <string name="cut_off_done">Finished %1$s.</string>
+    <string name="cut_off_failed">Could not finish %1$s: %2$s.</string>
 </resources>

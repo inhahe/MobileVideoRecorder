@@ -31,6 +31,7 @@ import kotlin.math.min
  *   track leaves that much of its start out of the encoder's input, so its sound is on time.
  *   Asked on the capture thread, when the first sound goes in.
  * @param pauses the take's pauses: the sound captured in one is left out.
+ * @param onPartMade told of each WAV part after the first before it is made.
  */
 class AudioCapture(
     private val spec: AudioFormatSpec,
@@ -42,6 +43,7 @@ class AudioCapture(
     audioSource: Int,
     private val aacPrimingFrames: (encoder: String) -> Int,
     private val pauses: Pauses,
+    private val onPartMade: (File) -> Unit = {},
 ) {
     private val reader = InputReader(spec, initialInput, audioSource, analyzer, initialGainDb, threadName = "audio-capture")
 
@@ -178,6 +180,7 @@ class AudioCapture(
     private fun openWavPart(first: File, n: Int): WavPart {
         val file = if (n == 0) first
         else StorageUtil.uniqueFile(first.absoluteFile.parentFile ?: first, "${first.nameWithoutExtension}_part${n + 1}", "wav")
+        if (n > 0) onPartMade(file)
         val part = WavPcmEncoder(spec, file)
         try {
             part.start()

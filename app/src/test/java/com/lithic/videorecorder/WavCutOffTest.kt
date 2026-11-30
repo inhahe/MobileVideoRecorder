@@ -51,6 +51,53 @@ class WavCutOffTest {
         }
     }
 
+    /** A copy of [file] as it is now, its take still under way: what the app dying here leaves. */
+    private fun leftBehind(name: String): File = File(tmp.root, name).also { file.copyTo(it) }
+
+    @Test
+    fun aWavCutOffIsFinishedWithTheSizesOfWhatItHolds() {
+        val wav = WavPcmEncoder(spec, file)
+        wav.start()
+        repeat(15) { wav.write(chunk, 0, chunk.size) }
+        wav.write(chunk, 0, 1) // half a frame, being written as it stopped
+        val cut = leftBehind("cut.wav")
+        wav.abort()
+        assertEquals(FileState.CUT_OFF, WavPcmEncoder.inspectCutOff(cut))
+        assertEquals(FileState.CUT_OFF, WavPcmEncoder.finishCutOff(cut))
+        val done = WavFields.read(cut.readBytes())
+        assertEquals("RIFF", done.form)
+        assertEquals(15L * chunk.size, done.dataSize)
+        assertEquals(WavPcmEncoder.HEADER_BYTES + 15L * chunk.size, cut.length()) // the half frame gone
+        assertEquals(FileState.FINISHED, WavPcmEncoder.inspectCutOff(cut))
+    }
+
+    @Test
+    fun anRf64WavCutOffIsFinishedToItsEnd() {
+        val wav = WavPcmEncoder(spec, file, riffLimit = 10_000)
+        wav.start()
+        repeat(15) { wav.write(chunk, 0, chunk.size) } // its header 26 460 bytes behind
+        val cut = leftBehind("cut-rf64.wav")
+        wav.abort()
+        assertEquals(FileState.CUT_OFF, WavPcmEncoder.finishCutOff(cut))
+        // Small enough for RIFF by the real limit: plain RIFF, its true size.
+        assertEquals(15L * chunk.size, WavFields.read(cut.readBytes()).dataSize)
+    }
+
+    @Test
+    fun aFinishedWavIsLeftAloneAndOneWithNothingIsEmpty() {
+        val wav = WavPcmEncoder(spec, file)
+        wav.start()
+        val nothing = leftBehind("nothing.wav")
+        wav.write(chunk, 0, chunk.size)
+        wav.finish()
+        val before = file.readBytes()
+        assertEquals(FileState.FINISHED, WavPcmEncoder.finishCutOff(file))
+        org.junit.Assert.assertArrayEquals(before, file.readBytes())
+        assertEquals(FileState.EMPTY, WavPcmEncoder.inspectCutOff(nothing))
+        val junk = File(tmp.root, "junk.wav").apply { writeBytes(ByteArray(200)) }
+        assertEquals(FileState.UNKNOWN, WavPcmEncoder.inspectCutOff(junk))
+    }
+
     @Test
     fun aWavCutShortPastTheLimitEndsWhereItWasCut() {
         val wav = WavPcmEncoder(spec, file, riffLimit = 10_000)

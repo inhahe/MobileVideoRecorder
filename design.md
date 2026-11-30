@@ -14,9 +14,9 @@ recorder's own capture code, and puts the two into one MP4 itself.
 
 | File | Role |
 |---|---|
-| `MainActivity.kt` | The camera screen: preview, the sound's controls (input, sample rate, gain, clip lights, meter), the next name, Record/Stop and Pause (round icons; they and the top bar's lock, flip and settings icons turn to stay upright however the phone is held, `turnButtons` by `AvTiming.buttonTurn`, the screen itself staying portrait), and setting up (`advanceSetup`: the welcome, camera and microphone, All files access, the folder; each step's dialog or result comes back to it, so a step left is taken up again when the screen next comes into view, and permissions are asked for once each time). Owns the `CameraController` and the `VideoRecording` in progress. |
+| `MainActivity.kt` | The camera screen: preview, the sound's controls (input, sample rate, gain, clip lights, meter), the next name, Record/Stop and Pause (round icons; they and the top bar's lock, flip and settings icons turn to stay upright however the phone is held, `turnButtons` by `AvTiming.buttonTurn`, the screen itself staying portrait), and setting up (`advanceSetup`: the welcome, camera and microphone, All files access, the folder; each step's dialog or result comes back to it, so a step left is taken up again when the screen next comes into view, and permissions are asked for once each time). Owns the `CameraController` and the `VideoRecording` in progress. Once a process, at its start, looks for takes the app died during (`checkUnfinished`, see *Lifecycle*). |
 | `SettingsActivity.kt` | The defaults, as rows built in code; offers only what this phone's camera and encoders can do (`CameraCatalog`, `SampleRateSupport`). |
-| `Settings.kt` | SharedPreferences: picture (lens, size, fps, bitrate, stabilization), sound (rate, channels, AAC bitrate, gain, input, processing, WAV, the level meter before recording), files (folder, name pattern, next name, recent names). `audioSpec()` snaps the rate to what the AAC encoder really does. |
+| `Settings.kt` | SharedPreferences: picture (lens, size, fps, bitrate, stabilization), sound (rate, channels, AAC bitrate, gain, input, processing, WAV, the level meter before recording), files (folder, name pattern, next name, recent names), and the files of takes under way (`unfinishedFiles`: each noted as it is made, forgotten when its take ends). `audioSpec()` snaps the rate to what the AAC encoder really does. |
 | `CameraCatalog.kt` | Each camera's characteristics: sizes the camera streams *and* the H.264 encoder takes, fixed fps ranges and the stream's top rate per size, preview sizes, stabilization, continuous video focus. `PictureFormat.resolve` snaps the settings to it. |
 | `CameraController.kt` | Camera2 on its own thread: a session with the preview alone while idle, with the preview and the encoder's input surface while recording (a new session each time); requests use `TEMPLATE_RECORD` with the fps fixed (`AE_TARGET_FPS_RANGE` fps..fps), continuous video focus, stabilization as set, and AE/AWB lock plus an AF trigger for **Lock AE/AF** (re-sent when the session is recreated). Creating a session closes the one before, whose callbacks may still be queued: every session has a generation, and callbacks from any but the latest are ignored. **Lock AE/AF** pressed while a session is being made is applied by that session when it starts. Record pressed while the camera is still opening starts once it has opened. Errors say whether the camera is closed (taken, disconnected, failed, or unable to stream the preview), which ends a recording, or only refused a request. |
 | `VideoRecording.kt` | One take: starts the sound first, then the encoder and the camera's drawing into it; on stop, stops the camera's drawing (waiting for the session switch), ends the encoder, the sound, the muxer. Keeps what was recorded after an error; deletes a file with no picture. |
@@ -25,6 +25,8 @@ recorder's own capture code, and puts the two into one MP4 itself.
 | `AudioCapture.kt` | The voice recorder's capture (`AudioRecord`, `CaptureLoop`, `Gain`, `ClipRecord`, the meter) plus the alignment (`Aligner`) and the AAC encoder into the muxer (`AacTrack`), and the optional WAV (`WavPcmEncoder`). |
 | `AvMuxer.kt` | The MP4, shared by two threads: synchronized; sets time 0 at the first video frame and finds that frame's clock; turns the encoders' formats into `Mp4Track`s; `Mp4Writer` behind `Mp4Part`. |
 | `Mp4Writer.kt` | Pure: the app's own MP4 writer, a "hybrid" MP4 (see *Files*): fragmented while recording, an ordinary MP4 once finished. Also `AnnexB` (the encoder's start codes to MP4's lengths, one copy per sample) and the box builder. Tested with real streams through ffprobe and ffmpeg where they are installed. |
+| `Mp4Finish.kt` | Pure: the finished take's index (`finalMoov`: the fragmented header's boxes, `mvex` out, the durations and the edit list in, each sample table filled), which `Mp4Writer.stop` writes; and, for a take cut off, the same from the file alone (`inspect`, `finish`): the index read back out of the fragments' `moof`s, what follows the last whole fragment cut away, then the index appended and the rest turned `free`, in `stop`'s order. A take stopped and one cut off then finished are the same file, byte for byte (tested). Only this app's layout is read; anything else is left alone. |
+| `TakeRepair.kt` | Pure: a cut-off take's files, MP4 (`Mp4Finish`) or WAV (`WavPcmEncoder.inspectCutOff`/`finishCutOff`: the sizes of what it holds, in whole frames): what each was left as (`FileState`), and finishing it; one with nothing in it is removed. |
 | `WriteQueue.kt` | Pure: a file's writes run in order on a thread of their own, so the threads that hand `Mp4Writer` samples (under `AvMuxer`'s lock, the capture thread's among them) never wait for a stalled disk; a caller waits only once 64 MB are queued. The first failure ends the writing and is thrown to the next caller. |
 | `MuxCore.kt` | Pure: what goes into the file when. The file starts once the picture's format and first frame and the sound's first *sample* are in (or the sound has ended without one): a file takes no track once its header is written, and a sound track with no samples has no place in it. Sound is written behind the picture (a sample waits until the picture reaches its time), so at the end the sound past the last frame is left out. Picture held more than 10 s for a sound that never comes goes on without it. A file nearing its size limit ends at the next keyframe, and the take goes on in a new file from there (see *Files*). |
 | `Pauses.kt` | Pure: the take's pauses, in time and in the sound's frames, for both tracks to leave out alike (see *Pause*). |
@@ -201,6 +203,17 @@ thread does better: it finishes the take in progress, into an ordinary MP4, befo
 handler ends the process (`VideoRecording.guardAgainstCrashes`). The WAV is written as it goes
 and plays to where it stopped.
 
+What a killed app or a dead battery leaves is finished afterwards, if the user says so. Every
+file a take makes (its MP4s and WAVs, parts included) is noted as it is made
+(`Settings.unfinishedFiles`) and forgotten when the take ends. On the next start, once a
+process (no take can be under way then), `MainActivity.checkUnfinished` looks at what is still
+noted, off the main thread (`TakeRepair.inspect`): files that are whole (the crash guard
+finished them) or gone are forgotten; if any were left cut off, or with nothing in them, a
+dialog names them. **Finish** makes the cut-off ones whole (`Mp4Finish.finish`: an ordinary MP4,
+the same file Stop would have made of what reached the disk; a WAV given its true sizes) and
+removes the empty ones, then tells the gallery; **Leave as it is** forgets them; dismissed, it
+asks again on the next start. A file that fails to finish stays noted, and plays as it did.
+
 ## Signing
 
 Debug-signed with the voice recorder's key (`local.properties`: `debugKeystore=`), checked by
@@ -229,8 +242,10 @@ What the JVM tests can't reach, in the order worth checking:
 7. **A take cut off:** start a take, and 20 s in force-stop the app (Settings › Apps › Video
    Recorder › Force stop): the MP4's picture must play to 18 or 19 s and its sound to 16 or 17 s,
    in step (clap a few seconds before stopping it), and the WAV must end near where the MP4's
-   sound does. And a normal take must open in the editor you use (an ordinary MP4, with its
-   samples in many `mdat` boxes).
+   sound does. Then start the app again: it must offer to finish the take, and after **Finish**
+   the MP4 must seek in Google Photos and open in the editor you use, and the WAV say its true
+   length. And a normal take must open in that editor too (an ordinary MP4, with its samples in
+   many `mdat` boxes).
 8. **The meter coming back:** with the camera screen up and no take recording, restart Android's
    audio (`adb shell killall audioserver`, or unplug and replug the USB mic): the meter must
    move again within a couple of seconds.

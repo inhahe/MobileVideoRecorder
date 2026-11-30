@@ -114,6 +114,10 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
         settings = Settings(this)
         VideoRecording.guardAgainstCrashes()
+        if (!unfinishedChecked) {
+            unfinishedChecked = true
+            checkUnfinished()
+        }
         camera = CameraController(this) { message, closed -> runOnUiThread { onCameraError(message, closed) } }
 
         binding.spectrumView.source = { out -> (recording != null || monitor != null) && analyzer.takeBandsInto(out) }
@@ -538,17 +542,23 @@ class MainActivity : AppCompatActivity() {
         // The input is the take's now: some take one reader at a time.
         stopMonitor()
         awaitMonitorStopped()
+        var made: VideoRecording? = null
         val rec = try {
             VideoRecording(
                 camera, f, spec, file, wavFile, analyzer, settings.gainDb, input, audioSource, hint,
                 aacPrimingFrames = { encoder -> AacPrimingStore.frames(settings, spec, encoder) },
+                // Kept until the take ends: what is left if the app dies first (checkUnfinished).
+                onFileMade = { settings.addUnfinished(it) },
             ).also { r ->
+                made = r
                 // What failed comes back in the report, from the part that failed.
                 r.onFailed = { runOnUiThread { if (recording === r) stopRecording() } }
                 r.onRoutingChanged = { runOnUiThread { if (recording === r) refreshRouting() } }
                 r.start { message -> runOnUiThread { if (recording === r) stopRecording(error = message) } }
             }
         } catch (t: Throwable) {
+            // A take that didn't start has deleted what it made.
+            made?.let { settings.forgetUnfinished(it.madeFiles) }
             Toast.makeText(this, getString(R.string.start_failed, t.message ?: t.toString()), Toast.LENGTH_LONG).show()
             refreshUi() // the level meter listens again
             return
@@ -590,6 +600,8 @@ class MainActivity : AppCompatActivity() {
         refreshUi()
         thread(name = "stop-recording") {
             val report = rec.stop()
+            // Ended: its files are whole (or gone), nothing to finish on the next start.
+            settings.forgetUnfinished(rec.madeFiles)
             runOnUiThread {
                 recording = null
                 stopping = false
@@ -707,6 +719,68 @@ class MainActivity : AppCompatActivity() {
         }
         binding.inputRouted.setTextIfChanged(getString(text, routed))
         binding.inputRouted.visibility = View.VISIBLE
+    }
+
+    // --- takes cut off ----------------------------------------------------------
+
+    /**
+     * Looks at the files of takes the app died during ([Settings.unfinishedFiles]), off the main
+     * thread: if any were left cut off, or with nothing in them, asks whether to finish them
+     * ([offerToFinish]); the rest, whole or gone, are forgotten. Once a process, from its first
+     * screen: no take can be under way then.
+     */
+    private fun checkUnfinished() {
+        val files = settings.unfinishedFiles.map { File(it) }
+        if (files.isEmpty()) return
+        thread(name = "unfinished-check") {
+            val states = files.associateWith { TakeRepair.inspect(it) }
+            val toFinish = files.filter { states[it] == FileState.CUT_OFF || states[it] == FileState.EMPTY }
+            settings.forgetUnfinished(files - toFinish.toSet())
+            if (toFinish.isNotEmpty()) runOnUiThread { offerToFinish(toFinish, states) }
+        }
+    }
+
+    /**
+     * Asks whether to finish [files], what [checkUnfinished] found cut off or empty ([states]):
+     * Finish makes the cut-off ones whole and removes the empty ones; Leave forgets them, as they
+     * are; a dismissal asks again on the next start.
+     */
+    private fun offerToFinish(files: List<File>, states: Map<File, FileState>) {
+        if (isFinishing || isDestroyed) return
+        val cut = files.filter { states[it] == FileState.CUT_OFF }
+        val empty = files.filter { states[it] == FileState.EMPTY }
+        val message = listOfNotNull(
+            cut.takeIf { it.isNotEmpty() }?.let { getString(R.string.cut_off_message, it.joinToString(", ") { f -> f.name }) },
+            empty.takeIf { it.isNotEmpty() }?.let { getString(R.string.cut_off_empty, it.joinToString(", ") { f -> f.name }) },
+        ).joinToString("\n\n")
+        AlertDialog.Builder(this)
+            .setTitle(if (cut.isNotEmpty()) R.string.cut_off_title else R.string.cut_off_empty_title)
+            .setMessage(message)
+            .setPositiveButton(if (cut.isNotEmpty()) R.string.cut_off_finish else R.string.cut_off_remove) { _, _ -> finishCutOff(files) }
+            .setNegativeButton(R.string.cut_off_leave) { _, _ -> settings.forgetUnfinished(files) }
+            .show()
+    }
+
+    /** Finishes [files] ([TakeRepair.finish]) off the main thread, and says how it went. */
+    private fun finishCutOff(files: List<File>) {
+        val app = applicationContext
+        thread(name = "finish-cut-off") {
+            val finished = ArrayList<File>()
+            val failed = ArrayList<String>()
+            for (f in files) {
+                try {
+                    if (TakeRepair.finish(f) == FileState.CUT_OFF) finished.add(f)
+                    settings.forgetUnfinished(listOf(f))
+                } catch (t: Throwable) {
+                    // Kept: offered again on the next start. The file plays as it did.
+                    failed.add(app.getString(R.string.cut_off_failed, f.name, (t.message ?: t.toString()).trimEnd('.', ' ')))
+                }
+            }
+            // The gallery's idea of them (length, or that they are gone) follows.
+            MediaScannerConnection.scanFile(app, files.map { it.absolutePath }.toTypedArray(), null, null)
+            val lines = listOfNotNull(finished.takeIf { it.isNotEmpty() }?.let { app.getString(R.string.cut_off_done, it.joinToString(", ") { f -> f.name }) }) + failed
+            if (lines.isNotEmpty()) runOnUiThread { Toast.makeText(app, lines.joinToString("\n"), Toast.LENGTH_LONG).show() }
+        }
     }
 
     // --- the level before recording ---------------------------------------------
@@ -1040,6 +1114,9 @@ class MainActivity : AppCompatActivity() {
     private fun unreachable(e: RuntimeException) = e is ActivityNotFoundException || e is SecurityException
 
     companion object {
+        /** Whether this process has looked for takes cut off ([checkUnfinished]): once, at its start. */
+        private var unfinishedChecked = false
+
         private const val TICK_MS = 200L
         /** How soon to listen again after the input failed under the meter, at first; and at the latest. */
         private const val MONITOR_RETRY_MS = 1000L

@@ -15,6 +15,8 @@ import java.io.File
  * @param orientationHint how far players should turn the picture (`AvTiming.orientationHint`).
  * @param aacPrimingFrames how late the named AAC encoder puts out its sound ([AacPriming]);
  *   asked on the capture thread when the first sound goes in.
+ * @param onFileMade told of every file the take is about to make (its MP4s and WAVs, parts
+ *   included), on whichever thread makes it: what a take the app dies during leaves behind.
  */
 class VideoRecording(
     private val camera: CameraController,
@@ -28,12 +30,24 @@ class VideoRecording(
     audioSource: Int,
     orientationHint: Int,
     aacPrimingFrames: (encoder: String) -> Int,
+    private val onFileMade: (File) -> Unit = {},
 ) {
+    /** The files this take has made, or was about to: what [onFileMade] was told. */
+    private val made = java.util.Collections.synchronizedList(ArrayList<File>())
+
+    /** The files this take made, or was about to (parts included, deleted ones too). */
+    val madeFiles: List<File> get() = synchronized(made) { made.toList() }
+
+    private fun noteMade(file: File) {
+        made.add(file)
+        onFileMade(file)
+    }
+
     private val pauses = Pauses()
     // After a pause the picture may need a keyframe asked for again (PictureGate).
-    private val muxer = AvMuxer(file, orientationHint, format.fps, pauses, requestKeyframe = { video?.requestKeyframe() })
+    private val muxer = AvMuxer(file, orientationHint, format.fps, pauses, requestKeyframe = { video?.requestKeyframe() }, onPartMade = ::noteMade)
     @Volatile private var video: VideoEncoder? = null
-    private val audio = AudioCapture(audioSpec, muxer, wavFile, analyzer, gainDb, input, audioSource, aacPrimingFrames, pauses)
+    private val audio = AudioCapture(audioSpec, muxer, wavFile, analyzer, gainDb, input, audioSource, aacPrimingFrames, pauses, onPartMade = ::noteMade)
 
     /** What a finished recording came to. */
     class Report(
@@ -124,6 +138,8 @@ class VideoRecording(
      */
     fun start(onCameraFailed: (String) -> Unit) {
         audio.onCaptureFailed = { onFailed?.invoke() }
+        noteMade(file)
+        wavFile?.let { noteMade(it) }
         val encoder = try {
             muxer.checkWritable()
             audio.start()

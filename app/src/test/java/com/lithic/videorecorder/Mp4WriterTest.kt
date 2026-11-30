@@ -220,6 +220,110 @@ class Mp4WriterTest {
         assertEquals(1, ByteBuffer.wrap(bytes, stss + 12, 4).int)
     }
 
+    // --- finishing a take cut off -----------------------------------------------------------------
+
+    /**
+     * [file], finished, put back as a take cut off would have left it: the fragmented header and
+     * the fragments' indexes typed `moov` and `moof` again, and the index at the end gone (unless
+     * [keepIndex]: cut off while the rest was being turned free). Returns the finished bytes.
+     */
+    private fun unfinish(file: File, keepIndex: Boolean = false, moofsStillTyped: Int = Int.MAX_VALUE): ByteArray {
+        val finished = file.readBytes()
+        val boxes = topBoxes(file)
+        RandomAccessFile(file, "rw").use { f ->
+            fun type(b: Box, t: String) {
+                f.seek(b.offset + 4)
+                f.write(t.toByteArray(Charsets.US_ASCII))
+            }
+            type(boxes[1], "moov")
+            var moofs = 0
+            for (i in 2 until boxes.size) {
+                if (boxes[i].type == "free" && boxes.getOrNull(i + 1)?.type == "mdat" && moofs++ < moofsStillTyped) type(boxes[i], "moof")
+            }
+            if (!keepIndex) f.setLength(boxes.last().offset)
+        }
+        return finished
+    }
+
+    @Test
+    fun aTakeFinishedAfterBeingCutOffIsTheSameFileAsOneStopped() {
+        val file = tmp.newFile("cut-then-finished.mp4")
+        write(file, seconds = 3, finish = true)
+        val stopped = unfinish(file)
+        assertEquals(FileState.CUT_OFF, Mp4Finish.inspect(file))
+        assertEquals(FileState.CUT_OFF, Mp4Finish.finish(file))
+        // The index read back out of the fragments is the one the writer kept, byte for byte.
+        assertArrayEquals(stopped, file.readBytes())
+        assertEquals(FileState.FINISHED, Mp4Finish.inspect(file))
+    }
+
+    @Test
+    fun aTakeCutOffWhileItsRestWasTurnedFreeIsFinishedTheSame() {
+        val file = tmp.newFile("cut-while-freeing.mp4")
+        write(file, seconds = 3, finish = true)
+        // The index was written, and two of the fragments' indexes turned free; then it stopped.
+        val stopped = unfinish(file, keepIndex = true, moofsStillTyped = 1)
+        assertEquals(FileState.CUT_OFF, Mp4Finish.finish(file))
+        assertArrayEquals(stopped, file.readBytes())
+    }
+
+    @Test
+    fun aTakeCutOffInTheMiddleOfAFragmentKeepsItsWholeFragments() {
+        val file = tmp.newFile("cut-mid-fragment.mp4")
+        write(file, seconds = 3, finish = true)
+        unfinish(file)
+        val boxes = topBoxes(file)
+        val lastMdat = boxes.last { it.type == "mdat" }
+        RandomAccessFile(file, "rw").use { it.setLength(lastMdat.offset + lastMdat.size / 2) } // half written
+        val wholeFragments = boxes.count { it.type == "mdat" } - 1
+        assertEquals(FileState.CUT_OFF, Mp4Finish.finish(file))
+        val after = topBoxes(file)
+        assertEquals("moov", after.last().type)
+        assertEquals(wholeFragments, after.count { it.type == "mdat" })
+        assertEquals(0, after.count { it.type == "moof" })
+        // What was cut away was the half fragment, no more: the index begins where it began.
+        val halfMoof = boxes[boxes.indexOf(lastMdat) - 1]
+        assertEquals(halfMoof.offset, after.last().offset)
+        assertEquals(FileState.FINISHED, Mp4Finish.inspect(file))
+    }
+
+    @Test
+    fun aFinishedTakeIsLeftAlone() {
+        val file = tmp.newFile("done-already.mp4")
+        write(file, seconds = 2, finish = true)
+        val before = file.readBytes()
+        assertEquals(FileState.FINISHED, Mp4Finish.inspect(file))
+        assertEquals(FileState.FINISHED, Mp4Finish.finish(file))
+        assertArrayEquals(before, file.readBytes())
+    }
+
+    @Test
+    fun aTakeCutOffBeforeItsFirstFragmentIsEmpty() {
+        val file = tmp.newFile("nothing.mp4")
+        val w = Mp4Writer(file, 0)
+        w.addTrack(video)
+        w.start()
+        w.write(0, ByteBuffer.wrap(frame(0, key = true)), 0, true) // held, never written
+        w.release()
+        assertEquals(FileState.EMPTY, Mp4Finish.inspect(file))
+    }
+
+    @Test
+    fun aFileNotThisAppsIsUnknownAndLeftAlone() {
+        val junk = tmp.newFile("junk.mp4")
+        junk.writeBytes(ByteArray(5_000) { (it * 7).toByte() })
+        assertEquals(FileState.UNKNOWN, Mp4Finish.inspect(junk))
+        assertEquals(FileState.UNKNOWN, Mp4Finish.finish(junk))
+        assertArrayEquals(ByteArray(5_000) { (it * 7).toByte() }, junk.readBytes())
+        // An ordinary MP4 another app made: not fragmented, so not this app's to finish.
+        val plain = tmp.newFile("plain.mp4")
+        plain.writeBytes(Boxes().apply {
+            box("ftyp") { fourcc("isom"); u32(0) }
+            box("moov") { box("mvhd") { u32(0); zeros(96) } }
+        }.let { it.array.copyOf(it.size) })
+        assertEquals(FileState.UNKNOWN, Mp4Finish.inspect(plain))
+    }
+
     // --- with ffmpeg: real streams, read by ffprobe ---------------------------------------------
 
     private fun tool(vararg args: String): Pair<Int, String> {
@@ -401,6 +505,24 @@ class Mp4WriterTest {
         }
         assertTrue(hasColr(VideoColor(1, 1, 1, false)))
         assertTrue(!hasColr(null))
+    }
+
+    @Test
+    fun ffprobeReadsATakeCutOffAndFinishedAsAnOrdinaryMp4() {
+        assumeTrue("needs ffmpeg and ffprobe on PATH", haveFfmpeg())
+        val file = File(tmp.root, "cut-finished-real.mp4")
+        muxReal(file, stopAfterUs = 2_500_000L) // the app died 2.5 s in
+        val cut = probe(file, "stream=nb_read_frames")["nb_read_frames"]!!
+        assertEquals(FileState.CUT_OFF, Mp4Finish.finish(file))
+        // The same frames, now from an ordinary MP4's index, with its length in it.
+        val p = probe(file, "stream=codec_name,nb_read_frames", "format=duration")
+        assertEquals(listOf("h264", "aac"), p["codec_name"])
+        assertEquals(cut, p["nb_read_frames"])
+        assertTrue("duration ${p["duration"]}", p["duration"]!!.single().toDouble() in 1.9..2.6)
+        assertEquals(0, topBoxes(file).count { it.type == "moof" })
+        val (code, out) = tool("ffmpeg", "-v", "warning", "-i", file.path, "-f", "null", "-")
+        assertEquals(0, code)
+        assertEquals("", out.trim())
     }
 
     @Test

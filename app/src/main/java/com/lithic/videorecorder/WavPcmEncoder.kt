@@ -162,6 +162,67 @@ class WavPcmEncoder internal constructor(
         const val HEADER_BYTES = 80
         private const val BITS_PER_SAMPLE = 16
 
+        /**
+         * What [file], a WAV this app wrote, was left as: [FileState.CUT_OFF] if its take never
+         * reached [finish] (its sizes still unknown, or, past 4 GiB, a second or so short of its
+         * end), [FileState.EMPTY] if not a frame of sound reached it then, [FileState.UNKNOWN] if
+         * it isn't laid out as this app writes. A size it states is taken as it is: only the
+         * marks of a take cut off count. (Not in the voice recorder's copy.)
+         */
+        internal fun inspectCutOff(file: File): FileState = try {
+            RandomAccessFile(file, "r").use { cutOffLayout(it).state }
+        } catch (_: Exception) {
+            FileState.UNKNOWN
+        }
+
+        /**
+         * Gives a WAV cut off ([inspectCutOff]) the sizes of the sound it holds, in whole frames
+         * (a half-written last frame is cut away), and pushes it to the disk. Returns what it
+         * found the file to be: only a [FileState.CUT_OFF] one is changed. Throws if it can't write.
+         */
+        internal fun finishCutOff(file: File): FileState {
+            RandomAccessFile(file, "rw").use { f ->
+                val l = cutOffLayout(f)
+                if (l.state != FileState.CUT_OFF) return l.state
+                val spec = AudioFormatSpec(AudioFormat.M4A, l.sampleRate, 0, l.channels)
+                val blockAlign = l.channels * BITS_PER_SAMPLE / 8
+                val dataBytes = (f.length() - HEADER_BYTES) / blockAlign * blockAlign
+                f.setLength(HEADER_BYTES + dataBytes)
+                f.seek(0)
+                f.write(WavPcmEncoder(spec, file).header(dataBytes))
+                f.fd.sync()
+                return l.state
+            }
+        }
+
+        private class CutOffLayout(val state: FileState, val sampleRate: Int = 0, val channels: Int = 0)
+
+        private fun cutOffLayout(f: RandomAccessFile): CutOffLayout {
+            if (f.length() < HEADER_BYTES) return CutOffLayout(FileState.UNKNOWN)
+            val h = ByteArray(HEADER_BYTES)
+            f.seek(0)
+            f.readFully(h)
+            val b = ByteBuffer.wrap(h).order(ByteOrder.LITTLE_ENDIAN)
+            fun id(at: Int) = String(h, at, 4, Charsets.US_ASCII)
+            val form = id(0)
+            val ours = (form == "RIFF" || form == "RF64") && id(8) == "WAVE" &&
+                id(12) == (if (form == "RF64") "ds64" else "JUNK") && b.getInt(16) == DS64_BYTES &&
+                id(48) == "fmt " && b.getInt(52) == 16 && b.getShort(56).toInt() == 1 &&
+                b.getShort(70).toInt() == BITS_PER_SAMPLE && id(72) == "data"
+            val channels = b.getShort(58).toInt()
+            val rate = b.getInt(60)
+            if (!ours || channels <= 0 || rate <= 0) return CutOffLayout(FileState.UNKNOWN)
+            val blockAlign = channels * BITS_PER_SAMPLE / 8
+            val held = (f.length() - HEADER_BYTES) / blockAlign * blockAlign
+            val state = when {
+                form == "RIFF" && b.getInt(76) != UNKNOWN_SIZE -> FileState.FINISHED
+                form == "RF64" && b.getLong(28) >= held -> FileState.FINISHED
+                held == 0L -> FileState.EMPTY
+                else -> FileState.CUT_OFF
+            }
+            return CutOffLayout(state, rate, channels)
+        }
+
         /** The largest size RIFF's 32-bit fields can say. */
         const val RIFF_LIMIT = 0xFFFFFFFFL
 
