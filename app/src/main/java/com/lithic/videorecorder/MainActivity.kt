@@ -736,7 +736,13 @@ class MainActivity : AppCompatActivity() {
     private fun cardAnswerFor(dir: File): CardAnswer? {
         if (!SaveFolders.onRemovableStorage(dir)) return null
         val path = try { dir.canonicalPath } catch (_: java.io.IOException) { dir.absolutePath }
-        return CardFiles.answerFor(path, CardFiles.readMountInfo(), settings::cardBigFiles, settings::rememberCard)
+        val card = CardFiles.answerFor(path, dir.totalSpace, CardFiles.readMountInfo(), settings::cardBigFiles) { key, big ->
+            android.util.Log.i(LOG_TAG, "Card $key: a try found that it ${if (big) "holds" else "can't hold"} files of 4 GiB")
+            settings.rememberCard(key, big)
+        }
+        // Phone check 9 reads this: whether the app's own mount table names the card.
+        android.util.Log.i(LOG_TAG, "Take on the card at $path: big files ${card.bigFiles ?: "not known"}; ${card.from}")
+        return card
     }
 
     // --- takes cut off ----------------------------------------------------------
@@ -1217,6 +1223,9 @@ class MainActivity : AppCompatActivity() {
     private fun unreachable(e: RuntimeException) = e is ActivityNotFoundException || e is SecurityException
 
     companion object {
+        /** The app's tag in the log (`adb logcat -s VideoRecorder`). */
+        private const val LOG_TAG = "VideoRecorder"
+
         /**
          * Whether the takes cut off have been seen to in this process ([checkUnfinished]): none
          * found, or the question answered. A stop that fails makes it false again.

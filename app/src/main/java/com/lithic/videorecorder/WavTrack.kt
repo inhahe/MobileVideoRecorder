@@ -35,17 +35,18 @@ interface WavPart {
  *
  * @param open opens part number `n` of the WAV, from 0, making its file.
  * @param frameBytes the bytes of one frame (all channels).
- * @param partBytes the most sound one part may hold, in bytes: [FAT32_PART_BYTES] on a card that
- *   may be FAT32, else no limit.
- * @param card what the take's files know of the card, shared with its MP4.
+ * @param card what the take's files know of their removable card, shared with its MP4; null for
+ *   storage that isn't one, where the WAV is one file.
+ * @param partBytes the most sound one part on [card] may hold, in bytes, until it is known to
+ *   hold big files: [FAT32_PART_BYTES], less in the tests.
  */
 class WavTrack(
     private val open: (Int) -> WavPart,
     private val frameBytes: Int,
-    partBytes: Long = Long.MAX_VALUE,
-    private val card: CardAnswer = CardAnswer(null),
+    private val card: CardAnswer?,
+    partBytes: Long = FAT32_PART_BYTES,
 ) {
-    private var partFrames = partBytes / frameBytes
+    private var partFrames = if (card != null) partBytes / frameBytes else Long.MAX_VALUE
     private var current: WavPart? = null
     private var framesInPart = 0L
 
@@ -82,7 +83,8 @@ class WavTrack(
                 if (framesInPart >= partFrames) {
                     // Known, or tried now (the take's MP4 may have learnt it hours ago); a
                     // try that can't tell splits, as on FAT32, and is made again at the next.
-                    val big = card.bigFiles ?: part.canGrowPastFat32()?.also { card.learnt(it) }
+                    val onCard = checkNotNull(card) // a part has a limit only on a card
+                    val big = onCard.bigFiles ?: part.canGrowPastFat32()?.also { onCard.learnt(it) }
                     if (big == true) {
                         // Not FAT32 after all: one file, RF64 past 4 GiB.
                         partFrames = Long.MAX_VALUE
@@ -127,7 +129,13 @@ class WavTrack(
             endFrames < 0 -> part.finish()
             endFrames <= partStart && parts > 1 -> part.abort()
             else -> {
-                part.truncate((endFrames - partStart).coerceAtLeast(0))
+                try {
+                    part.truncate((endFrames - partStart).coerceAtLeast(0))
+                } catch (t: Throwable) {
+                    // Still finished, a little long: its header true to what it holds, its file closed.
+                    runCatching { part.finish() }.exceptionOrNull()?.let(t::addSuppressed)
+                    throw t
+                }
                 part.finish()
             }
         }

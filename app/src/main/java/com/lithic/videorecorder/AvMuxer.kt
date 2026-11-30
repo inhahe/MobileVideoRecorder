@@ -29,9 +29,9 @@ import java.nio.ByteBuffer
  * @param fps the picture's frame rate: the last frame lasts one frame's time.
  * @param pauses the take's pauses, shared with the sound: the picture captured in one is left out.
  * @param requestKeyframe asks the video encoder for a keyframe ([PictureGate]).
- * @param onPartMade told of each part after the first (`<name>_part2.mp4`, ...) before it is made.
  * @param card what the take knows of whether its card holds big files (shared with its WAV), or
  *   null for storage that isn't a removable card, which has no limit.
+ * @param onPartMade told of each part after the first (`<name>_part2.mp4`, ...) before it is made.
  */
 class AvMuxer(
     private val file: File,
@@ -39,21 +39,15 @@ class AvMuxer(
     fps: Int,
     pauses: Pauses,
     requestKeyframe: () -> Unit,
+    card: CardAnswer?,
     private val onPartMade: (File) -> Unit = {},
-    card: CardAnswer? = null,
 ) {
 
     private val lock = Object()
     private val frameUs = 1_000_000L / fps
     /** The file chosen for each part number, from 0: made, or about to be. */
     private val partFiles = ArrayList<File>()
-    private val core = MuxCore(
-        openPart = { n -> Mp4Writer(partFile(n), orientationHint) },
-        frameUs = frameUs,
-        // A card may be FAT32, whose files stop short of 4 GiB, until it is known not to be.
-        partLimitBytes = if (card != null) CardFiles.FAT32_MAX_FILE else Long.MAX_VALUE,
-        card = card ?: CardAnswer(true),
-    )
+    private val core = MuxCore(openPart = { n -> Mp4Writer(partFile(n), orientationHint) }, frameUs = frameUs, card = card)
 
     /** The files the take has been written to, in order: [file], then any parts after it. */
     val files: List<File> get() = synchronized(lock) { partFiles.take(core.parts) }

@@ -9,7 +9,7 @@ import java.io.IOException
 class WavTrackTest {
 
     /** A WAV part that keeps its bytes; fails writes after [failAfter] bytes, if given. */
-    private class FakePart(val failAfter: Int? = null, val finishError: Throwable? = null) : WavPart {
+    private class FakePart(val failAfter: Int? = null, val finishError: Throwable? = null, val truncateError: Throwable? = null) : WavPart {
         val bytes = java.io.ByteArrayOutputStream()
         var finished = false
         var aborted = false
@@ -20,6 +20,7 @@ class WavTrackTest {
         }
 
         override fun truncate(frames: Long) {
+            truncateError?.let { throw it }
             val keep = (frames * FRAME).toInt()
             if (bytes.size() > keep) {
                 val all = bytes.toByteArray()
@@ -53,22 +54,23 @@ class WavTrackTest {
 
     private val parts = ArrayList<FakePart>()
 
+    /** A WAV of parts of [partBytes] on a card ([card]), or off one (no [partBytes]: one file). */
     private fun track(
-        partBytes: Long = Long.MAX_VALUE,
+        partBytes: Long? = null,
         failAfter: Int? = null,
         grows: Boolean? = false,
-        card: CardAnswer = CardAnswer(null),
+        card: CardAnswer? = partBytes?.let { CardAnswer(null) },
     ) = WavTrack(
         open = { n -> assertEquals(parts.size, n); FakePart(failAfter).also { it.grows = grows; parts.add(it) } },
         frameBytes = FRAME,
-        partBytes = partBytes,
         card = card,
+        partBytes = partBytes ?: WavTrack.FAT32_PART_BYTES,
     )
 
     @Test
     fun aFullPartThatFailsToFinishEndsTheWav() {
         val removed = IOException("card removed")
-        val wav = WavTrack(open = { n -> FakePart(finishError = removed.takeIf { n == 0 }).also { parts.add(it) } }, frameBytes = FRAME, partBytes = 10L * FRAME)
+        val wav = WavTrack(open = { n -> FakePart(finishError = removed.takeIf { n == 0 }).also { parts.add(it) } }, frameBytes = FRAME, card = CardAnswer(null), partBytes = 10L * FRAME)
         wav.start()
         wav.write(frames(15), 0, 15 * FRAME)
         assertEquals(removed, wav.error)
@@ -91,6 +93,29 @@ class WavTrackTest {
         // What it found is the card's: the take's MP4 needn't ask, nor the card's later takes.
         assertEquals(true, card.bigFiles)
         assertEquals(listOf(true), remembered)
+    }
+
+    @Test
+    fun offACardTheWavIsOneFile() {
+        val wav = WavTrack(open = { FakePart().also { parts.add(it) } }, frameBytes = FRAME, card = null, partBytes = 10L * FRAME)
+        wav.start()
+        wav.write(frames(25), 0, 25 * FRAME)
+        assertEquals(1, wav.parts)
+        assertEquals(0, parts[0].asked)
+        // All of it, in that one file.
+        assertNull(wav.error)
+        assertEquals(100, parts[0].bytes.size())
+    }
+
+    @Test
+    fun aLastPartThatCantBeCutIsStillFinished() {
+        // Its file closed, its header true to what it holds; the error still told.
+        val failed = IOException("I/O error")
+        val wav = WavTrack(open = { FakePart(truncateError = failed).also { parts.add(it) } }, frameBytes = FRAME, card = null)
+        wav.start()
+        wav.write(frames(5), 0, 5 * FRAME)
+        assertEquals(failed, runCatching { wav.finish(endFrames = 3) }.exceptionOrNull())
+        assertTrue(parts[0].finished)
     }
 
     @Test

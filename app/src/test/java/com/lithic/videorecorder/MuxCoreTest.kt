@@ -55,7 +55,7 @@ class MuxCoreTest {
 
     private val parts = ArrayList<FakePart>()
     private val frameUs = 33_333L
-    private val core = MuxCore(openPart = { _ -> FakePart().also { parts.add(it) } }, frameUs = frameUs)
+    private val core = MuxCore(openPart = { _ -> FakePart().also { parts.add(it) } }, frameUs = frameUs, card = null)
     private val part get() = parts.single()
     private fun data() = ByteBuffer.wrap(ByteArray(100))
 
@@ -123,6 +123,7 @@ class MuxCoreTest {
         val failing = MuxCore<String>(
             openPart = { _ -> attempts++; throw java.io.IOException("EPERM") },
             frameUs = frameUs,
+            card = null,
         )
         failing.setVideoFormat("v")
         failing.setAudioFormat("a")
@@ -176,8 +177,8 @@ class MuxCoreTest {
         return MuxCore(
             openPart = { n -> assertEquals(parts.size, n); FakePart().also { parts.add(it) } },
             frameUs = frameUs,
-            partLimitBytes = MuxCore.PART_MARGIN_BYTES + 250,
             card = card,
+            partLimitBytes = MuxCore.PART_MARGIN_BYTES + 250,
         )
     }
 
@@ -249,7 +250,7 @@ class MuxCoreTest {
     fun theCardIsAskedOnlyJustBeforeTheSplitWouldBeDue() {
         // Asking grows the file to past 4 GiB for a moment: by as little as can be.
         val mb = 1L shl 20
-        val core = MuxCore(openPart = { _ -> FakePart().also { parts.add(it) } }, frameUs = frameUs, partLimitBytes = MuxCore.PART_MARGIN_BYTES + 100 * mb)
+        val core = MuxCore(openPart = { _ -> FakePart().also { parts.add(it) } }, frameUs = frameUs, card = CardAnswer(null), partLimitBytes = MuxCore.PART_MARGIN_BYTES + 100 * mb)
         core.setVideoFormat("v")
         core.noAudio()
         val sample = ByteBuffer.wrap(ByteArray(mb.toInt()))
@@ -333,6 +334,28 @@ class MuxCoreTest {
         core.writeVideo(data(), 33_333, keyFrame = false)
         core.writeVideo(data(), 66_666, keyFrame = true)
         assertEquals(2, parts.size)
+        assertEquals(0, parts[0].probes)
+    }
+
+    @Test
+    fun anAnswerThatComesAfterTheLastPictureIsKeptToo() {
+        // The take stopped before another picture came: the answer is in once the file is written.
+        val remembered = ArrayList<Boolean>()
+        val core = takeOnACard(CardAnswer(null) { remembered.add(it) })
+        core.writeVideo(data(), 33_333, keyFrame = false) // the card asked
+        assertEquals(1, parts[0].probes)
+        parts[0].grows = true
+        core.finish()
+        assertEquals(listOf(true), remembered)
+    }
+
+    @Test
+    fun offACardAFileHasNoLimit() {
+        val core = MuxCore(openPart = { _ -> FakePart().also { parts.add(it) } }, frameUs = frameUs, card = null, partLimitBytes = MuxCore.PART_MARGIN_BYTES + 250)
+        core.setVideoFormat("v")
+        core.noAudio()
+        repeat(10) { core.writeVideo(data(), 33_333L * it, keyFrame = true) }
+        assertEquals(1, parts.size)
         assertEquals(0, parts[0].probes)
     }
 

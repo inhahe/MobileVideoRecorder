@@ -64,8 +64,8 @@ class WavPcmEncoder internal constructor(
      * Whether this file can grow past what FAT32 holds ([CardFiles.FAT32_MAX_FILE]), tried by
      * making it that long and a byte more for a moment, then as it was ([CardFiles.canGrowPast]):
      * what the card's mount didn't say. Asked of a part about to reach that size, so it grows by a
-     * few bytes at most. Null if that can't be told: the file isn't open, or the card is too full
-     * for the try ([TRY_FREE_MARGIN_BYTES]).
+     * few bytes at most. Null if that can't be told: the file isn't open, the card is too full
+     * for the try ([TRY_FREE_MARGIN_BYTES]), or the try fails other than as FAT32 refuses.
      */
     override fun canGrowPastFat32(): Boolean? = canGrowPast(CardFiles.FAT32_MAX_FILE)
 

@@ -56,10 +56,10 @@ internal fun ByteBuffer.copyRemaining(): ByteArray = ByteArray(remaining()).also
  * - The sound is written behind the picture: a sound sample waits until the picture has reached
  *   its time. So at the end, sound past the picture's last frame can be left out, and the take
  *   ends with both: the camera stops a moment before the sound does.
- * - A file nearing [partLimitBytes] (on a card that may be FAT32) ends at the next keyframe, and
- *   the take goes on in a new file from that keyframe, each file's times counting from its own
- *   start; unless the card holds big files after all ([card]: known, or found out as the first
- *   file nears the limit, [Mp4Part.startFat32Probe]): an exFAT card keeps the take in one. The sound before the
+ * - On a card ([card]), a file nearing [partLimitBytes] ends at the next keyframe, and the take
+ *   goes on in a new file from that keyframe, each file's times counting from its own start;
+ *   unless the card holds big files after all (known, or found out as the first file nears the
+ *   limit, [Mp4Part.startFat32Probe]): an exFAT card keeps the take in one. The sound before the
  *   keyframe's time goes to the old file, which stays open until the sound has passed it. A file
  *   ended mid-take is finished in the background ([Mp4Part.stop]), on whichever thread ended it
  *   (the sound's, often, which must not wait), and let go of by [finish].
@@ -67,15 +67,16 @@ internal fun ByteBuffer.copyRemaining(): ByteArray = ByteArray(remaining()).also
  * @param openPart opens file number `n` of the take, from 0 (a take that never starts leaves
  *   none).
  * @param frameUs one frame's length: how long the last frame lasts.
- * @param partLimitBytes how large one file may grow; [Long.MAX_VALUE] for no limit.
- * @param card what the take's files know of whether the card holds big files, shared with its
- *   WAV: a yes lifts [partLimitBytes].
+ * @param card what the take's files know of whether their removable card holds big files,
+ *   shared with its WAV; null for storage that isn't one, where a file has no limit.
+ * @param partLimitBytes how large one file on [card] may grow until it is known to hold big
+ *   files: what FAT32 holds, less in the tests.
  */
 class MuxCore<F>(
     private val openPart: (Int) -> Mp4Part<F>,
     private val frameUs: Long,
-    partLimitBytes: Long = Long.MAX_VALUE,
-    private val card: CardAnswer = CardAnswer(null),
+    private val card: CardAnswer?,
+    partLimitBytes: Long = CardFiles.FAT32_MAX_FILE,
 ) {
     private class Sample(val data: ByteArray, val ptsUs: Long, val keyFrame: Boolean)
 
@@ -101,8 +102,8 @@ class MuxCore<F>(
     /** The file before the latest split, open until the sound has passed the split. */
     private var closing: Part<F>? = null
     private var splitPending = false
-    /** How large one file may grow: [partLimitBytes], until the card is known to hold big files ([heedCard]). */
-    private var limit = partLimitBytes
+    /** How large one file may grow: [partLimitBytes] on a card, until it is known to hold big files ([heedCard]). */
+    private var limit = if (card != null) partLimitBytes else Long.MAX_VALUE
     /** Whether the first file has been asked if the card holds big files: once a take. */
     private var probed = false
     /** The file asked, until its answer has been told to [card]: a late one is honoured too. */
@@ -168,8 +169,9 @@ class MuxCore<F>(
             heldVideoBytes += copy.size
             startIfReady()
         } else {
-            // A yes that came since the split fell due calls it off (heedCard).
-            if (splitPending && keyFrame && ptsUs > p.startUs && heedCard()) split(ptsUs)
+            // First: a yes that came since the last picture calls off a split it made due.
+            if (limit != Long.MAX_VALUE) heedCard()
+            if (splitPending && keyFrame && ptsUs > p.startUs) split(ptsUs)
             val c = current!!
             c.write(c.videoTrack, data, ptsUs, keyFrame)
             if (limit != Long.MAX_VALUE) nearLimit(c)
@@ -179,14 +181,12 @@ class MuxCore<F>(
 
     /**
      * As [c] nears the limit. If the card isn't known ([card]), asks the first file, a little
-     * before the split would be due ([PROBE_MARGIN_BYTES]), whether it holds big files. A yes,
-     * whenever it comes (from that file, or the take's WAV), lifts the limit: a split pending is
-     * called off, and after one the later files simply don't split. Until then, or with a no,
-     * splits at the next keyframe once within [PART_MARGIN_BYTES]: a FAT32 card can't be risked.
+     * before the split would be due ([PROBE_MARGIN_BYTES]), whether it holds big files. Until a
+     * yes comes ([heedCard]), or with a no, splits at the next keyframe once within
+     * [PART_MARGIN_BYTES]: a FAT32 card can't be risked.
      */
     private fun nearLimit(c: Part<F>) {
-        if (!heedCard()) return
-        if (card.bigFiles == null && !probed && c.bytes >= limit - PROBE_MARGIN_BYTES) {
+        if (card?.bigFiles == null && !probed && c.bytes >= limit - PROBE_MARGIN_BYTES) {
             probed = true
             asked = c
             c.file.startFat32Probe()
@@ -195,19 +195,22 @@ class MuxCore<F>(
     }
 
     /**
-     * Takes in the asked file's answer, if it has come, for [card]; then, if the card holds big
-     * files (as that file or the take's WAV found), lifts the limit and calls off a split pending.
-     * Whether the limit still stands.
+     * Tells [card] the asked file's answer, if it has come. Then, if the card holds big files (as
+     * that file or the take's WAV found), lifts the limit and calls off a split pending, whenever
+     * the yes comes: before the split, none is made; after it, the later files don't split.
      */
-    private fun heedCard(): Boolean {
-        asked?.file?.growsPastFat32?.let {
-            card.learnt(it)
-            asked = null
-        }
-        if (card.bigFiles != true) return true
+    private fun heedCard() {
+        learnAsked()
+        if (card?.bigFiles != true) return
         limit = Long.MAX_VALUE
         splitPending = false
-        return false
+    }
+
+    /** Tells [card] what the asked file found, once it has. */
+    private fun learnAsked() {
+        val answer = asked?.file?.growsPastFat32 ?: return
+        card?.learnt(answer)
+        asked = null
     }
 
     /** One encoded sound sample, at [ptsUs] in the take. */
@@ -242,6 +245,8 @@ class MuxCore<F>(
                 try { p.file.release() } catch (t: Throwable) { if (partError == null) partError = t }
             }
             ended.clear()
+            // Written now, the try among it: an answer that came after the last picture is kept too.
+            learnAsked()
         }
         partError?.let { throw it }
         return current != null && hasVideo

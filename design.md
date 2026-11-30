@@ -16,7 +16,7 @@ recorder's own capture code, and puts the two into one MP4 itself.
 |---|---|
 | `MainActivity.kt` | The camera screen: preview, the sound's controls (input, sample rate, gain, clip lights, meter), the next name, Record/Stop and Pause (round icons; they and the top bar's lock, flip and settings icons turn to stay upright however the phone is held, `turnButtons` by `AvTiming.buttonTurn`, the screen itself staying portrait), and setting up (`advanceSetup`: the welcome, camera and microphone, All files access, the folder; each step's dialog or result comes back to it, so a step left is taken up again when the screen next comes into view, and permissions are asked for once each time). Owns the `CameraController` and the `VideoRecording` in progress. Each time it comes up, until answered, looks for takes the app died during or whose stop failed (`checkUnfinished`, see *Lifecycle*). |
 | `SettingsActivity.kt` | The defaults, as rows built in code; offers only what this phone's camera and encoders can do (`CameraCatalog`, `SampleRateSupport`). |
-| `Settings.kt` | SharedPreferences: picture (lens, size, fps, bitrate, stabilization), sound (rate, channels, AAC bitrate, gain, input, processing, WAV, the level meter before recording), files (folder, name pattern, next name, recent names), the files of takes under way (`unfinishedFiles`: each noted as it is made, forgotten when its take ends), and what takes found of each card (`cardBigFiles`, by volume id). `audioSpec()` snaps the rate to what the AAC encoder really does. |
+| `Settings.kt` | SharedPreferences: picture (lens, size, fps, bitrate, stabilization), sound (rate, channels, AAC bitrate, gain, input, processing, WAV, the level meter before recording), files (folder, name pattern, next name, recent names), the files of takes under way (`unfinishedFiles`: each noted as it is made, forgotten when its take ends), and what takes found of each card (`cardBigFiles`, by its serial and size). `audioSpec()` snaps the rate to what the AAC encoder really does. |
 | `CameraCatalog.kt` | Each camera's characteristics: sizes the camera streams *and* the H.264 encoder takes, fixed fps ranges and the stream's top rate per size, preview sizes, stabilization, continuous video focus. `PictureFormat.resolve` snaps the settings to it. |
 | `CameraController.kt` | Camera2 on its own thread: a session with the preview alone while idle, with the preview and the encoder's input surface while recording (a new session each time); requests use `TEMPLATE_RECORD` with the fps fixed (`AE_TARGET_FPS_RANGE` fps..fps), continuous video focus, stabilization as set, and AE/AWB lock plus an AF trigger for **Lock AE/AF** (re-sent when the session is recreated). Creating a session closes the one before, whose callbacks may still be queued: every session has a generation, and callbacks from any but the latest are ignored. **Lock AE/AF** pressed while a session is being made is applied by that session when it starts. Record pressed while the camera is still opening starts once it has opened. Errors say whether the camera is closed (taken, disconnected, failed, or unable to stream the preview), which ends a recording, or only refused a request. |
 | `VideoRecording.kt` | One take: starts the sound first, then the encoder and the camera's drawing into it; on stop, stops the camera's drawing (waiting for the session switch), ends the encoder, the sound, the muxer. Keeps what was recorded after an error; deletes a file with no picture. |
@@ -151,8 +151,11 @@ rate the AAC encoder claims but doesn't do. The WAV, when kept, has the capture 
   (`CardFiles`, shared with the voice recorder), into one `CardAnswer` its MP4 and WAV share:
   from the card's own mount in `/proc/self/mountinfo` (`/mnt/media_rw/<volume id>`, `vfat` or
   `exfat`; Samsung's `sdfat` says which it serves in its `fs=` option) at the take's start;
-  failing that, from what an earlier take on the card found (`Settings.cardBigFiles`, by volume
-  id); failing that, by trying. Then the first file is asked, 80 MB before the limit, whether it
+  failing that, from what an earlier take on the card found (`Settings.cardBigFiles`, kept under
+  the card's file-system serial and its size, `CardFiles.memoryKey`: a yes remembered for the
+  wrong card would run a FAT32 card's take into 4 GiB, so a volume named without a serial,
+  `public:179,65`, isn't remembered); failing that, by trying. The log says which
+  (`MainActivity.cardAnswerFor`). Then the first file is asked, 80 MB before the limit, whether it
   can grow past it (`Mp4Part.startFat32Probe`, in order with the writes: the file made a byte
   longer than FAT32 holds for a moment and put back, its length read back to be sure, which
   grows it by those 80 MB or so, on exFAT taking the clusters and, on older drivers, writing
@@ -274,11 +277,11 @@ What the JVM tests can't reach, in the order worth checking:
    move again within a couple of seconds.
 9. **A long take on a card:** on an exFAT card (most over 32 GB), a take past 4 GB stays one MP4
    (and one WAV); on a FAT32 card (32 GB or less, as a rule) it goes on in `_part2`, cleanly at a
-   keyframe. First, whether the app can read the card's file system: `adb shell run-as
-   com.lithic.videorecorder cat /proc/self/mountinfo | grep media_rw` should list the card's
-   mount with `vfat`, `exfat`, or `sdfat` and an `fs=` option (a debug build; else
-   `adb shell cat /proc/self/mountinfo`, which is the shell's, not the app's). If it does, the try
-   below isn't made. If not, the app tries by making the file a little longer than 4 GiB for a
-   moment, reading the length back: on FAT32 the refusal should come through Android's storage
-   layer as EFBIG (`CardFiles.refusedForSize`). Any other error gives no answer, which splits all
-   the same, but leaves the card to be tried again by every take.
+   keyframe. First, whether the app can read the card's file system: start a take on the card
+   and read `adb logcat -s VideoRecorder`, whose line "Take on the card at ..." says how the take
+   knows the card: "its mount says exfat" (or `vfat`; the app's own mount table, which `adb shell
+   run-as` doesn't show, being adbd's), "remembered", or "to be tried". If it is to be tried, the
+   app makes the file a little longer than 4 GiB for a moment as the take nears it, reading the
+   length back: on FAT32 the refusal should come through Android's storage layer as EFBIG
+   (`CardFiles.refusedForSize`; a line "a try found ..." says what it found). Any other error
+   gives no answer, which splits all the same, but leaves the card to be tried again by every take.
