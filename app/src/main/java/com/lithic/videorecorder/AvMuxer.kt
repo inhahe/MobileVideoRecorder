@@ -27,8 +27,16 @@ import java.nio.ByteBuffer
  * @param file where the MP4 goes: made by [checkWritable], written once the first samples are ready.
  * @param orientationHint how far players should turn the picture (`AvTiming.orientationHint`).
  * @param fps the picture's frame rate: the last frame lasts one frame's time.
+ * @param pauses the take's pauses, shared with the sound: the picture captured in one is left out.
+ * @param requestKeyframe asks the video encoder for a keyframe ([PictureGate]).
  */
-class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
+class AvMuxer(
+    private val file: File,
+    orientationHint: Int,
+    fps: Int,
+    pauses: Pauses,
+    requestKeyframe: () -> Unit,
+) {
 
     private val lock = Object()
     private val frameUs = 1_000_000L / fps
@@ -65,18 +73,12 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
     /** What to subtract from a frame's timestamp, in nanoseconds, to put it on `CLOCK_MONOTONIC`. */
     private var frameOffsetNanos = 0L
 
-    /** The last video sample's time in the file; -1 before the first. */
-    private var lastVideoPtsUs = -1L
-
     /** The sound's timeline, which the picture is placed on; set by [AudioCapture]. */
     @Volatile
     var soundClock: SoundClock? = null
 
-    /** The take's pauses: the frames captured in one are left out, and the gap closed. */
-    var pauses = Pauses()
-
-    /** After a pause, frames are left out until a keyframe: the ones before it lean on frames not in the file. */
-    private var awaitingKeyframe = false
+    /** Where each frame goes, around the pauses. */
+    private val picture = PictureGate(pauses, requestKeyframe)
 
     /** The last video sample's time in the take, in microseconds: the video's length, about. */
     val videoEndUs: Long get() = synchronized(lock) { maxOf(0L, core.videoEndUs) }
@@ -130,41 +132,9 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
             frameOffsetNanos = offset ?: (frameNanos - monotonicNow)
             videoStartNanos = frameNanos - frameOffsetNanos
         }
-        val capturedNanos = frameNanos - frameOffsetNanos
-        val mappedUs = placeOutsidePauses(capturedNanos)
         val keyFrame = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
-        if (mappedUs == null) {
-            awaitingKeyframe = true // captured while paused
-            return
-        }
-        if (awaitingKeyframe) {
-            if (!keyFrame) return
-            awaitingKeyframe = false
-        }
-        // The track's frames are in time order, each lasting until the next (there are no
-        // B-frames), and its index holds no negative durations. The sound's timeline moves by
-        // under a millisecond as its fit improves, frames are 16 ms or more apart; hold the order
-        // regardless, since one step back would garble the picture there.
-        val ptsUs = maxOf(mappedUs, lastVideoPtsUs + 1)
-        lastVideoPtsUs = ptsUs
+        val ptsUs = picture.place(frameNanos - frameOffsetNanos, videoStartNanos, soundClock, keyFrame) ?: return
         core.writeVideo(sample(buffer, info), ptsUs, keyFrame)
-    }
-
-    /**
-     * Where a frame captured at [capturedNanos] goes in the file, in microseconds, the pauses before
-     * it taken out; null if it was captured in one. By the sound's timeline once it has started,
-     * as the sound itself leaves pauses out by its frames; until then (no pause can have begun)
-     * and in a take without sound, by the clock.
-     */
-    private fun placeOutsidePauses(capturedNanos: Long): Long? {
-        val clock = soundClock
-        val frame = clock?.captureFrameAt(capturedNanos)
-        if (clock == null || frame == null) {
-            check(pauses.isEmpty) { "a pause before the sound's clock started" }
-            return (capturedNanos - videoStartNanos) / 1000L
-        }
-        val before = pauses.framesBefore(frame) ?: return null
-        return clock.fileUsAt(capturedNanos)!! - before * 1_000_000L / clock.sampleRate
     }
 
     /**

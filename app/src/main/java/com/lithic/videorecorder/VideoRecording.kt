@@ -29,9 +29,10 @@ class VideoRecording(
     orientationHint: Int,
     aacPrimingFrames: (encoder: String) -> Int,
 ) {
-    private val muxer = AvMuxer(file, orientationHint, format.fps)
-    private val pauses = Pauses().also { muxer.pauses = it }
-    private var video: VideoEncoder? = null
+    private val pauses = Pauses()
+    // After a pause the picture may need a keyframe asked for again (PictureGate).
+    private val muxer = AvMuxer(file, orientationHint, format.fps, pauses, requestKeyframe = { video?.requestKeyframe() })
+    @Volatile private var video: VideoEncoder? = null
     private val audio = AudioCapture(audioSpec, muxer, wavFile, analyzer, gainDb, input, audioSource, aacPrimingFrames, pauses)
 
     /** What a finished recording came to. */

@@ -62,6 +62,51 @@ class PausesTest {
         assertTrue(p.paused)
     }
 
+    // --- the picture ---------------------------------------------------------------------------
+
+    /** 48 kHz sound, frame 0 captured at [base]: a clock started at the picture's first frame, 5 ms later. */
+    private val base = 1_000_000_000_000L
+    private fun startedClock(): SoundClock = SoundClock(48_000).apply {
+        observe(0, base)
+        start(base + 5_000_000L)
+    }
+
+    /** Frame [k] of 30 fps picture, captured 5 ms past each 33.3 ms. */
+    private fun capturedAt(k: Int) = base + 5_000_000L + k * 33_333_333L
+
+    @Test
+    fun thePictureAfterAPauseWaitsForAKeyframeAndAsksAgainForOne() {
+        val pauses = Pauses().apply {
+            begin(1 * second, 48_000) // 1 s in
+            end(2 * second, 96_000) // 2 s in
+        }
+        var asked = 0
+        val gate = PictureGate(pauses) { asked++ }
+        val clock = startedClock()
+        val placed = (0 until 90).map { k -> gate.place(capturedAt(k), capturedAt(0), clock, keyFrame = k == 0 || k == 75) }
+        // Before the pause, each frame at its own time.
+        assertEquals(0L, placed[0])
+        assertEquals(966_667L, placed[29])
+        // Captured in the pause (1.0 to 2.0 s): left out.
+        assertTrue((30 until 60).all { placed[it] == null })
+        // After it, frames that lean on what isn't in the file are left out until a keyframe,
+        // which is asked for at the first of them and again ten frames on.
+        assertTrue((60 until 75).all { placed[it] == null })
+        assertEquals(2, asked)
+        // The keyframe, captured 2.5 s in, goes 1.5 s in: the second paused is closed up.
+        assertEquals(1_500_000L, placed[75])
+        assertEquals(1_533_333L, placed[76])
+    }
+
+    @Test
+    fun thePictureKeepsItsOrderWhenTheTimelineStepsBack() {
+        val gate = PictureGate(Pauses()) {}
+        assertEquals(1_000L, gate.place(base + 1_000_000L, base, clock = null, keyFrame = true))
+        // The next comes 1 us earlier by the timeline: it goes just after the one before.
+        assertEquals(1_001L, gate.place(base + 999_000L, base, clock = null, keyFrame = false))
+        assertEquals(34_333L, gate.place(base + 34_333_000L, base, clock = null, keyFrame = false))
+    }
+
     // --- the sound as it leaves the hold-back -------------------------------------------------
 
     /**

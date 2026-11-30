@@ -87,6 +87,78 @@ class Pauses {
 }
 
 /**
+ * Where the take's picture goes in the file, around its pauses. A frame captured in a pause is
+ * left out. After one, frames are left out until a keyframe, since those before it lean on
+ * frames that aren't in the file; the encoder is asked for one at the resume, but frames still
+ * on their way from the pause may take it, so it is asked again when a frame is left out for
+ * want of one. The rest go where the sound captured with them is, less the sound left out
+ * before them, so the two agree to the frame. Pure; used on the encoder's thread, under
+ * [AvMuxer]'s lock.
+ *
+ * @param requestKeyframe asks the encoder for a keyframe: called for the first frame left out
+ *   for want of one after a pause, and every [ASK_EVERY_FRAMES] after.
+ */
+internal class PictureGate(private val pauses: Pauses, private val requestKeyframe: () -> Unit) {
+    private var awaitingKeyframe = false
+    /** Frames left out for want of a keyframe since the pause. */
+    private var waited = 0
+    /** The last frame's place in the file, in microseconds; -1 before the first. */
+    private var lastUs = -1L
+
+    /**
+     * Where a frame captured at [capturedNanos] (on `CLOCK_MONOTONIC`) goes in the file, in
+     * microseconds, or null if it is left out.
+     *
+     * @param videoStartNanos when the picture's first frame was captured: the file's time 0.
+     * @param clock the sound's timeline, null in a take without sound.
+     * @param keyFrame whether the frame is a keyframe.
+     */
+    fun place(capturedNanos: Long, videoStartNanos: Long, clock: SoundClock?, keyFrame: Boolean): Long? {
+        val mappedUs = placeOutsidePauses(capturedNanos, videoStartNanos, clock)
+        if (mappedUs == null) {
+            awaitingKeyframe = true
+            waited = 0
+            return null
+        }
+        if (awaitingKeyframe) {
+            if (!keyFrame) {
+                if (waited++ % ASK_EVERY_FRAMES == 0) requestKeyframe()
+                return null
+            }
+            awaitingKeyframe = false
+        }
+        // The track's frames are in time order, each lasting until the next (there are no
+        // B-frames), and its index holds no negative durations. The sound's timeline moves by
+        // under a millisecond as its fit improves, frames are 16 ms or more apart; hold the order
+        // regardless, since one step back would garble the picture there.
+        val us = maxOf(mappedUs, lastUs + 1)
+        lastUs = us
+        return us
+    }
+
+    /**
+     * Where a frame captured at [capturedNanos] goes in the file, in microseconds, the pauses
+     * before it taken out; null if it was captured in one. By the sound's timeline once it has
+     * started, as the sound itself leaves pauses out by its frames; until then (no pause can
+     * have begun) and in a take without sound, by the clock.
+     */
+    private fun placeOutsidePauses(capturedNanos: Long, videoStartNanos: Long, clock: SoundClock?): Long? {
+        val frame = clock?.captureFrameAt(capturedNanos)
+        if (clock == null || frame == null) {
+            check(pauses.isEmpty) { "a pause before the sound's clock started" }
+            return (capturedNanos - videoStartNanos) / 1000L
+        }
+        val before = pauses.framesBefore(frame) ?: return null
+        return clock.fileUsAt(capturedNanos)!! - before * 1_000_000L / clock.sampleRate
+    }
+
+    companion object {
+        /** How many frames to leave out for want of a keyframe before asking again. */
+        const val ASK_EVERY_FRAMES = 10
+    }
+}
+
+/**
  * The take's sound as it leaves the hold-back ([SoundDelay]), less what falls in a pause. The
  * hold-back passes the sound on in capture order, each gap's silence where the sound was lost,
  * so counting what it passes on from the capture frame of its first frame gives every frame its

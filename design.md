@@ -175,12 +175,13 @@ were, worked out once, when it begins and ends. The camera stops drawing into th
 sound leaves out the frames in a pause as they come out of the hold-back (`PauseCut`): it passes
 the sound on in capture order, with each gap's silence where the sound was lost, so counting from
 the capture frame of its first frame places every frame, and silence for sound lost in a pause
-goes with it. The picture leaves out the frames captured in one, and puts the rest where the
-sound's frames say, less the sound left out before them, so the two agree to the frame and the
-gap closes in both. Clipping in a pause lights the clip lights, but isn't reported after the
+goes with it. The picture (`PictureGate`) leaves out the frames captured in one, and puts the
+rest where the sound's frames say, less the sound left out before them, so the two agree to the
+frame and the gap closes in both. Clipping in a pause lights the clip lights, but isn't reported after the
 take: that sound isn't in it. After a resume the
 encoder is asked for a keyframe, and frames are left out until one comes: those before it would
-lean on frames that aren't in the file. A pause can start only once the picture and the sound
+lean on frames that aren't in the file. Frames still on their way from the pause may take the
+keyframe asked for, so it is asked for again when a frame is left out for want of one. A pause can start only once the picture and the sound
 have both started.
 
 ## Lifecycle
