@@ -47,7 +47,6 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var settings: Settings
-    private lateinit var priming: AacPrimingStore
     private lateinit var camera: CameraController
     private val handler = Handler(Looper.getMainLooper())
     private val analyzer = SpectrumAnalyzer()
@@ -104,7 +103,6 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
         settings = Settings(this)
-        priming = AacPrimingStore(settings)
         VideoRecording.guardAgainstCrashes()
         camera = CameraController(this) { message, closed -> runOnUiThread { onCameraError(message, closed) } }
 
@@ -462,10 +460,12 @@ class MainActivity : AppCompatActivity() {
         val audioSource = CaptureSource.androidSource(settings.captureSource, CaptureSource.unprocessedSupported(this))
         val hint = AvTiming.orientationHint(f.camera.sensorOrientation, deviceRotation, f.camera.frontFacing)
         val spec = settings.audioSpec()
+        // A priming measurement's codecs must be gone before the take's start.
+        AacPrimingStore.cancelRunning(waitMs = PRIMING_CANCEL_MS)
         val rec = try {
             VideoRecording(
                 camera, f, spec, file, wavFile, analyzer, settings.gainDb, input, audioSource, hint,
-                aacPrimingFrames = { priming.frames(spec, waitMs = PRIMING_WAIT_MS) },
+                aacPrimingFrames = { encoder -> AacPrimingStore.frames(settings, spec, encoder) },
             ).also { r ->
                 // What failed comes back in the report, from the part that failed.
                 r.onFailed = { runOnUiThread { if (recording === r) stopRecording() } }
@@ -656,8 +656,8 @@ class MainActivity : AppCompatActivity() {
         }
         refreshRecordingState()
         refreshRouting()
-        // Ahead of Record, for whatever sound format is now set: the take then needn't wait for it.
-        priming.refresh(spec)
+        // Ahead of Record, for whatever sound format is now set; not beside a take's own codecs.
+        if (!recordingNow) AacPrimingStore.refresh(settings, spec)
     }
 
     /** About how fast a take in [f], with the sound as set, fills the storage. */
@@ -816,10 +816,10 @@ class MainActivity : AppCompatActivity() {
         private const val PICTURE_WAIT_MS = 6000L
 
         /**
-         * How long the take's sound waits, at its first frame, for a priming measurement still
-         * under way: less than its AudioRecord buffer holds, so capture loses nothing meanwhile.
+         * How long Record waits for a cancelled priming measurement to let go of its codecs: one
+         * dequeue's timeout and a release, as a rule.
          */
-        private const val PRIMING_WAIT_MS = 500L
+        private const val PRIMING_CANCEL_MS = 300L
 
         /** How often the free space is checked while recording. */
         private const val SPACE_CHECK_MS = 1000L

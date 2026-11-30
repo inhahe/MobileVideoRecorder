@@ -6,6 +6,9 @@ import android.media.MediaCodecList
 import android.media.MediaFormat
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -30,58 +33,56 @@ fun aacEncoderName(format: MediaFormat): String? = try {
 private const val AAC_MAX_INPUT_SIZE = 1 shl 16
 
 /**
- * [AacPriming]'s measurements on this phone, one per encoder and format. Each is measured in the
- * background once in each run of the app, so an update to the encoder (which can come without one
- * to Android) or a bad measurement is put right by the next run, and remembered between runs, so a
- * take starts at once with the last value. Thread-safe.
+ * [AacPriming]'s measurements on this phone, one per encoder and format, for the whole process.
+ * Each format is measured in the background once in each run of the app (an encoder can be
+ * updated without Android, and a bad measurement is put right by the next run) and remembered in
+ * [Settings] between runs. A take reads what is remembered, at once; it cancels a measurement
+ * still under way first ([cancelRunning]), since a phone may run only so many codecs at a time.
  */
-class AacPrimingStore(private val settings: Settings) {
-    private val lock = Object()
+object AacPrimingStore {
+
+    private class Measuring {
+        val done = CountDownLatch(1)
+
+        @Volatile
+        var cancelled = false
+    }
+
     /** Formats measured, or being measured, in this run. */
-    private val started = HashSet<String>()
-    private val running = HashSet<String>()
+    private val measuring = ConcurrentHashMap<String, Measuring>()
 
     /** Starts measuring [spec]'s encoder in the background, unless that was done in this run. */
-    fun refresh(spec: AudioFormatSpec) {
-        val key = key(spec)
-        synchronized(lock) {
-            if (!started.add(key)) return
-            running.add(key)
-        }
+    fun refresh(settings: Settings, spec: AudioFormatSpec) {
+        val key = "${spec.sampleRate}:${spec.channels}:${spec.bitrateKbps}"
+        val m = Measuring()
+        if (measuring.putIfAbsent(key, m) != null) return
         Thread({
             try {
                 val format = aacFormat(spec)
                 aacEncoderName(format)?.let { encoder ->
-                    AacPriming.measure(encoder, format, spec.sampleRate, spec.channels)?.let { settings.setAacPriming(encoder, spec, it) }
+                    AacPriming.measure(encoder, format, spec.sampleRate, spec.channels) { m.cancelled }
+                        ?.let { settings.setAacPriming(encoder, spec, it) }
                 }
             } finally {
-                synchronized(lock) {
-                    running.remove(key)
-                    lock.notifyAll()
-                }
+                if (m.cancelled) measuring.remove(key, m) // measured again when next asked
+                m.done.countDown()
             }
         }, "aac-priming").start()
     }
 
     /**
-     * The priming for [spec], in frames: waits up to [waitMs] for a measurement under way, then
-     * takes the one remembered; 0 if there is none (as if there were no priming).
+     * Stops the measurements under way, waiting up to [waitMs] for them to let go of their codecs:
+     * a take is about to start its own.
      */
-    fun frames(spec: AudioFormatSpec, waitMs: Long): Int {
-        val key = key(spec)
-        synchronized(lock) {
-            val deadline = System.currentTimeMillis() + waitMs
-            while (key in running) {
-                val left = deadline - System.currentTimeMillis()
-                if (left <= 0) break
-                lock.wait(left)
-            }
-        }
-        val encoder = aacEncoderName(aacFormat(spec)) ?: return 0
-        return settings.aacPriming(encoder, spec) ?: 0
+    fun cancelRunning(waitMs: Long) {
+        val running = measuring.values.filter { it.done.count > 0 }
+        running.forEach { it.cancelled = true }
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMs)
+        for (m in running) m.done.await(maxOf(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)
     }
 
-    private fun key(spec: AudioFormatSpec) = "${spec.sampleRate}:${spec.channels}:${spec.bitrateKbps}"
+    /** How late [encoder] puts out its sound in [spec], in frames: as remembered, or 0 if not yet measured. */
+    fun frames(settings: Settings, spec: AudioFormatSpec, encoder: String): Int = settings.aacPriming(encoder, spec) ?: 0
 }
 
 /**
@@ -104,19 +105,20 @@ object AacPriming {
     private const val MAX_FRAMES = 8_192
 
     private const val TIMEOUT_US = 10_000L
-    private const val DEADLINE_MS = 3_000L
+    private const val DEADLINE_NS = 3_000_000_000L
 
     /**
      * The frames [encoderName] delays the sound by in [format] ([sampleRate], [channels]), as a
      * player hears it: how many frames to leave out of the encoder's input for its output to be
-     * on time. Null if it can't be measured (the codecs failed, or no click came back).
+     * on time. Null if it can't be measured (the codecs failed, or no click came back) or was
+     * [cancelled] (asked between codec steps).
      */
-    fun measure(encoderName: String, format: MediaFormat, sampleRate: Int, channels: Int): Int? = try {
+    fun measure(encoderName: String, format: MediaFormat, sampleRate: Int, channels: Int, cancelled: () -> Boolean = { false }): Int? = try {
         val pcm = ByteBuffer.allocate(FRAMES * channels * 2).order(ByteOrder.LITTLE_ENDIAN)
         for (c in 0 until channels) pcm.putShort((CLICK_AT * channels + c) * 2, 30_000)
-        val (config, frames) = encode(encoderName, format, pcm.array(), sampleRate, channels)
-        val peakUs = decodePeakUs(config, frames, sampleRate, channels)
-        if (peakUs == null) null
+        val (config, frames) = encode(encoderName, format, pcm.array(), sampleRate, channels, cancelled)
+        val peakUs = if (cancelled()) null else decodePeakUs(config, frames, sampleRate, channels, cancelled)
+        if (peakUs == null || cancelled()) null
         else {
             val delay = ((peakUs - CLICK_AT * 1_000_000.0 / sampleRate) * sampleRate / 1_000_000.0).roundToInt()
             delay.takeIf { it in 0..MAX_FRAMES }
@@ -135,6 +137,7 @@ object AacPriming {
         pcm: ByteArray,
         sampleRate: Int,
         channels: Int,
+        cancelled: () -> Boolean,
     ): Pair<ByteArray, List<Encoded>> {
         val codec = MediaCodec.createByCodecName(encoderName)
         try {
@@ -146,8 +149,8 @@ object AacPriming {
             var config: ByteArray? = null
             var fed = 0
             var inputDone = false
-            val deadline = System.currentTimeMillis() + DEADLINE_MS
-            while (System.currentTimeMillis() < deadline) {
+            val deadline = System.nanoTime() + DEADLINE_NS
+            while (System.nanoTime() < deadline && !cancelled()) {
                 if (!inputDone) {
                     val index = codec.dequeueInputBuffer(TIMEOUT_US)
                     if (index >= 0) {
@@ -189,7 +192,13 @@ object AacPriming {
     }
 
     /** Decodes [frames] and returns when the loudest sample plays, in microseconds; null if none came out. */
-    private fun decodePeakUs(config: ByteArray, frames: List<Encoded>, sampleRate: Int, channels: Int): Double? {
+    private fun decodePeakUs(
+        config: ByteArray,
+        frames: List<Encoded>,
+        sampleRate: Int,
+        channels: Int,
+        cancelled: () -> Boolean,
+    ): Double? {
         val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channels).apply {
             setByteBuffer("csd-0", ByteBuffer.wrap(config))
         }
@@ -204,8 +213,8 @@ object AacPriming {
             var inputDone = false
             var peak = -1
             var peakUs: Double? = null
-            val deadline = System.currentTimeMillis() + DEADLINE_MS
-            while (System.currentTimeMillis() < deadline) {
+            val deadline = System.nanoTime() + DEADLINE_NS
+            while (System.nanoTime() < deadline && !cancelled()) {
                 if (!inputDone) {
                     val index = codec.dequeueInputBuffer(TIMEOUT_US)
                     if (index >= 0) {

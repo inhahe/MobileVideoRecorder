@@ -33,9 +33,9 @@ import kotlin.math.min
  * @param spec the sound's format: AAC at a rate the device's encoder really does.
  * @param initialInput the input to record from, null for Android's choice ("Automatic").
  * @param audioSource the `MediaRecorder.AudioSource` ([CaptureSource]).
- * @param aacPrimingFrames how late the AAC encoder's sound comes out ([AacPriming]): the track
- *   leaves that much of its start out of the encoder's input, so its sound is on time. Asked on
- *   the capture thread, when the first sound goes in.
+ * @param aacPrimingFrames how late the named AAC encoder's sound comes out ([AacPriming]): the
+ *   track leaves that much of its start out of the encoder's input, so its sound is on time.
+ *   Asked on the capture thread, when the first sound goes in.
  */
 class AudioCapture(
     private val spec: AudioFormatSpec,
@@ -45,7 +45,7 @@ class AudioCapture(
     initialGainDb: Int,
     initialInput: AudioDeviceInfo?,
     private val audioSource: Int,
-    private val aacPrimingFrames: () -> Int,
+    private val aacPrimingFrames: (encoder: String) -> Int,
 ) {
     /** Cached linear multiplier so the capture loop never does a pow() per buffer. */
     @Volatile private var gainLinear: Float = Gain.linear(initialGainDb)
@@ -425,7 +425,7 @@ class AudioCapture(
 private class AacTrack(
     private val spec: AudioFormatSpec,
     private val muxer: AvMuxer,
-    private val primingFrames: () -> Int,
+    private val primingFrames: (encoder: String) -> Int,
 ) {
     private val info = MediaCodec.BufferInfo()
     private var codec: MediaCodec? = null
@@ -460,7 +460,8 @@ private class AacTrack(
         val c = codec ?: return
         val frameBytes = 2 * spec.channels
         var done = 0
-        if (skipFrames < 0) skipFrames = primingFrames().toLong()
+        // The priming of the encoder that is really in use, by its own name.
+        if (skipFrames < 0) skipFrames = primingFrames(c.name).toLong()
         if (skipFrames > 0) {
             val skip = min(skipFrames * frameBytes, length.toLong()).toInt()
             skipFrames -= skip / frameBytes
