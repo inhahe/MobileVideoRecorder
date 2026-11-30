@@ -162,8 +162,12 @@ class MainActivity : AppCompatActivity() {
         audioManager().registerAudioDeviceCallback(deviceCallback, handler)
         orientationListener.enable()
         handler.post(timerTick)
-        permissionsAsked = false
-        storageOffered = false
+        if (leftForSettings) {
+            leftForSettings = false
+        } else {
+            permissionsAsked = false
+            storageOffered = false
+        }
         if (binding.preview.isAvailable) openCamera()
     }
 
@@ -700,6 +704,12 @@ class MainActivity : AppCompatActivity() {
     /** Whether All files access has been offered since the screen last came into view. */
     private var storageOffered = false
 
+    /**
+     * Whether the screen was left for a settings screen it opened: coming back from it isn't
+     * coming into view afresh, and what was just offered there isn't offered again at once.
+     */
+    private var leftForSettings = false
+
     /** Whether a permission request is out: its result goes on with the setting up. */
     private var requesting = false
 
@@ -790,21 +800,34 @@ class MainActivity : AppCompatActivity() {
         for (intent in listOfNotNull(PermissionUtil.allFilesAccessIntent(this), PermissionUtil.allFilesAccessListIntent())) {
             try {
                 allFilesAccessLauncher.launch(intent)
+                leftForSettings = true
                 return
-            } catch (_: ActivityNotFoundException) {
+            } catch (e: RuntimeException) {
+                if (!unreachable(e)) throw e
             }
         }
-        openAppInfo()
+        // No screen to send the user to: setting up goes on without it.
+        if (!openAppInfo()) advanceSetup()
     }
 
-    /** App info for this app, or where to find it when the build has no such screen. */
-    private fun openAppInfo() {
+    /**
+     * App info for this app; or, when the build has no such screen, where to find the switch.
+     * Returns whether it opened.
+     */
+    private fun openAppInfo(): Boolean {
         try {
             startActivity(PermissionUtil.appDetailsIntent(this))
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, R.string.no_settings_screen, Toast.LENGTH_LONG).show()
+            leftForSettings = true
+            return true
+        } catch (e: RuntimeException) {
+            if (!unreachable(e)) throw e
         }
+        Toast.makeText(this, R.string.no_settings_screen, Toast.LENGTH_LONG).show()
+        return false
     }
+
+    /** A settings screen the build lacks, or won't let this app open (not exported). */
+    private fun unreachable(e: RuntimeException) = e is ActivityNotFoundException || e is SecurityException
 
     companion object {
         private const val TICK_MS = 200L
