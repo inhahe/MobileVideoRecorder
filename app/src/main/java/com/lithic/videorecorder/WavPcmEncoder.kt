@@ -65,11 +65,18 @@ class WavPcmEncoder internal constructor(
      * which refuses. Asked of a part about to reach that size, so it grows by a few bytes at most.
      * False if the file isn't open.
      */
-    override fun canGrowPastFat32(): Boolean {
+    override fun canGrowPastFat32(): Boolean = canGrowPast(FAT32_MAX_FILE)
+
+    /**
+     * Whether this file can be made [limit] and a byte long ([canGrowPastFat32]; less in the
+     * tests, which can't make a file of 4 GiB), leaving it as it was: its length, and where the
+     * next write goes.
+     */
+    internal fun canGrowPast(limit: Long): Boolean {
         val f = raf ?: return false
         val length = f.length()
         return try {
-            f.setLength(maxOf(length, FAT32_MAX_FILE + 1))
+            f.setLength(maxOf(length, limit + 1))
             true
         } catch (_: java.io.IOException) {
             false // EFBIG: a FAT32 card (or no room for the byte, which comes to the same)

@@ -1,6 +1,7 @@
 package com.lithic.videorecorder
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -112,6 +113,24 @@ class WavCutOffTest {
             assertEquals(FileState.CUT_OFF, WavPcmEncoder.finishCutOff(lost))
             assertEquals(13L * chunk.size, WavFields.read(lost.readBytes()).let { it.ds64Data ?: it.dataSize })
             file.delete()
+        }
+    }
+
+    @Test
+    fun tryingTheCardLeavesTheFileAsItWas() {
+        // As at a part's end on a card, with the limit put low: grown past it, then back.
+        val wav = WavPcmEncoder(spec, file)
+        wav.start()
+        try {
+            wav.write(chunk, 0, chunk.size)
+            assertTrue(wav.canGrowPast(limit = 1_000_000))
+            assertEquals(WavPcmEncoder.HEADER_BYTES + chunk.size.toLong(), file.length())
+            wav.write(chunk, 0, chunk.size) // and the next write goes where it would have
+            wav.finish()
+            val bytes = file.readBytes()
+            org.junit.Assert.assertArrayEquals(chunk + chunk, bytes.copyOfRange(WavPcmEncoder.HEADER_BYTES, bytes.size))
+        } finally {
+            wav.abort()
         }
     }
 
