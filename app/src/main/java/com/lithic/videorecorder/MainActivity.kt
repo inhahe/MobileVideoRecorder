@@ -107,7 +107,7 @@ class MainActivity : AppCompatActivity() {
         VideoRecording.guardAgainstCrashes()
         camera = CameraController(this) { message, closed -> runOnUiThread { onCameraError(message, closed) } }
 
-        binding.spectrumView.source = { out -> recording != null && analyzer.takeBandsInto(out) }
+        binding.spectrumView.source = { out -> (recording != null || monitor != null) && analyzer.takeBandsInto(out) }
         binding.recordButton.setOnClickListener { onRecordPressed() }
         binding.settingsButton.setOnClickListener {
             if (recording == null) startActivity(Intent(this, SettingsActivity::class.java))
@@ -185,6 +185,7 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(timerTick)
         audioManager().unregisterAudioDeviceCallback(deviceCallback)
         orientationListener.disable()
+        stopMonitor()
         // Android takes the camera from an app out of sight: end the recording now, keeping it.
         if (recording != null) stopRecording() else closeCamera()
     }
@@ -369,6 +370,7 @@ class MainActivity : AppCompatActivity() {
     private fun applyGain(db: Int) {
         settings.gainDb = db
         recording?.gainDb = db
+        monitor?.gainDb = db
         binding.gainValue.text = Gain.label(db)
     }
 
@@ -477,6 +479,8 @@ class MainActivity : AppCompatActivity() {
         val spec = settings.audioSpec()
         // A priming measurement's codecs must be gone before the take's start.
         AacPrimingStore.cancelRunning(waitMs = PRIMING_CANCEL_MS)
+        // The input is the take's now: some take one reader at a time.
+        stopMonitor()
         val rec = try {
             VideoRecording(
                 camera, f, spec, file, wavFile, analyzer, settings.gainDb, input, audioSource, hint,
@@ -489,6 +493,7 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (t: Throwable) {
             Toast.makeText(this, getString(R.string.start_failed, t.message ?: t.toString()), Toast.LENGTH_LONG).show()
+            refreshUi() // the level meter listens again
             return
         }
         settings.rememberBaseName(base)
@@ -603,7 +608,7 @@ class MainActivity : AppCompatActivity() {
         binding.timer.setTextIfChanged(formatTime(ms))
         binding.recordingBadge.setTextIfChanged(if (rec != null) "● " + formatTime(ms) else "")
         val now = SystemClock.elapsedRealtime()
-        val clips = rec?.clips
+        val clips = rec?.clips ?: monitor?.clips
         binding.clipInput.visibility = if (clips?.input?.within(now, CLIP_HOLD_MS) == true) View.VISIBLE else View.INVISIBLE
         binding.clipGain.visibility = if (clips?.gain?.within(now, CLIP_HOLD_MS) == true) View.VISIBLE else View.INVISIBLE
     }
@@ -614,17 +619,68 @@ class MainActivity : AppCompatActivity() {
      * comes or goes), not on the timer: each look asks Android for its devices.
      */
     private fun refreshRouting() {
-        val routed = recording?.routedInputLabel
+        val rec = recording
+        val routed = rec?.routedInputLabel ?: monitor?.routedInputLabel
         if (routed == null) {
             binding.inputRouted.visibility = View.GONE
             return
         }
         val wanted = settings.inputDeviceKey
         val matched = wanted.isEmpty() || InputDevices.match(InputDevices.options(this), wanted)?.label == routed
-        binding.inputRouted.setTextIfChanged(
-            getString(if (matched) R.string.input_routed else R.string.input_routed_mismatch, routed)
-        )
+        val text = when {
+            rec != null && matched -> R.string.input_routed
+            rec != null -> R.string.input_routed_mismatch
+            matched -> R.string.input_listening
+            else -> R.string.input_listening_mismatch
+        }
+        binding.inputRouted.setTextIfChanged(getString(text, routed))
         binding.inputRouted.visibility = View.VISIBLE
+    }
+
+    // --- the level before recording ---------------------------------------------
+
+    /** Listening to the input before a take, for the meter and the clip lights; null when not. */
+    private var monitor: LevelMonitor? = null
+
+    /** What [monitor] listens with: it starts afresh when this changes. */
+    private var monitorKey: String? = null
+
+    /**
+     * Listens to the input while the screen is up and no take is recording (if the level is to be
+     * shown before recording), as the take would: the rate, channels, processing and input set
+     * now. Called whenever the screen is brought up to date, which is whenever any of those can
+     * change.
+     */
+    private fun refreshMonitor() {
+        val wanted = recording == null && !stopping && settings.monitorLevel && PermissionUtil.hasMicPermission(this) &&
+            lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+        val input = if (wanted) InputDevices.resolve(this, settings.inputDeviceKey) else null
+        if (input == null || input == InputDevices.Resolved.Unavailable) {
+            stopMonitor()
+            return
+        }
+        val spec = settings.audioSpec()
+        val source = CaptureSource.androidSource(settings.captureSource, CaptureSource.unprocessedSupported(this))
+        val device = (input as? InputDevices.Resolved.Device)?.info
+        val key = "${spec.sampleRate}:${spec.channels}:$source:${device?.id}"
+        if (monitor != null && key == monitorKey) return
+        stopMonitor()
+        val m = LevelMonitor(spec, device, source, analyzer, settings.gainDb)
+        m.onRoutingChanged = { if (monitor === m) refreshRouting() }
+        if (m.start()) {
+            monitor = m
+            monitorKey = key
+            binding.spectrumView.setActive(true)
+        }
+    }
+
+    private fun stopMonitor() {
+        val m = monitor ?: return
+        monitor = null
+        monitorKey = null
+        m.stop()
+        if (recording == null) binding.spectrumView.setActive(false)
+        refreshRouting()
     }
 
     private fun refreshUi() {
@@ -669,6 +725,7 @@ class MainActivity : AppCompatActivity() {
                 StorageUtil.formatDuration(left),
             )
         }
+        refreshMonitor()
         refreshRecordingState()
         refreshRouting()
         // Ahead of Record, for whatever sound format is now set; not beside a take's own codecs.

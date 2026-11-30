@@ -88,6 +88,11 @@ class Settings(context: Context) {
         get() = CaptureSource.fromId(prefs.getString(KEY_CAPTURE_SOURCE, null))
         set(value) = prefs.edit().putString(KEY_CAPTURE_SOURCE, value.id).apply()
 
+    /** Show the sound's level, and its clipping, before recording too: the input listened to meanwhile. */
+    var monitorLevel: Boolean
+        get() = prefs.getBoolean(KEY_MONITOR_LEVEL, true)
+        set(value) = prefs.edit().putBoolean(KEY_MONITOR_LEVEL, value).apply()
+
     /** Also keep the sound, uncompressed, as a WAV of the same name beside the video. */
     var saveWav: Boolean
         get() = prefs.getBoolean(KEY_SAVE_WAV, false)
@@ -199,6 +204,7 @@ class Settings(context: Context) {
         private const val KEY_INPUT_DEVICE = "input_device_key"
         private const val KEY_CAPTURE_SOURCE = "capture_source"
         private const val KEY_SAVE_WAV = "save_wav"
+        private const val KEY_MONITOR_LEVEL = "monitor_level"
         private const val KEY_SAVE_DIR = "save_dir"
         private const val KEY_FILENAME_PATTERN = "filename_pattern"
         private const val KEY_REUSE_LAST_NAME = "reuse_last_filename"

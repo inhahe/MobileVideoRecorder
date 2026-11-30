@@ -15,6 +15,8 @@
     <string name="next_file">Next: %1$s</string>
     <string name="recording_to">Recording: %1$s</string>
     <string name="input_routed">Recording from: %1$s</string>
+    <string name="input_listening">Listening to: %1$s</string>
+    <string name="input_listening_mismatch">Listening to: %1$s (not the chosen input: Android routed it elsewhere)</string>
     <string name="input_routed_mismatch">Recording from: %1$s (not the chosen input: Android routed it elsewhere)</string>
     <string name="no_camera">This phone has no camera that can record video.</string>
     <string name="folder_access_needed">Folder access needed: tap to grant "All files access" (on Android 13 and later, for an app installed from a file, first App info → ⋮ → "Allow restricted settings").</string>
@@ -99,6 +101,7 @@
     <string name="processing_raw">Raw: for a USB or line-level mic that is already clean</string>
     <string name="processing_raw_fallback">Raw (this phone has no unprocessed path: the least-processed one it has)</string>
     <string name="setting_wav">Also save the sound as WAV</string>
+    <string name="setting_monitor">Level meter before recording (listens to the input)</string>
     <string name="setting_reuse_name">Reuse the last file name</string>
     <string name="setting_clear_names">Forget remembered file names</string>
     <string name="names_cleared">Remembered names cleared</string>

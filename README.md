@@ -23,7 +23,10 @@ videos came out silent while Voice Recorder recorded the same mic fine.
   beside **Input** when the sound arrives already clipped (too loud for the mic, at any gain),
   beside **Mic gain** when the gain pushes it past full scale. After a video, the message says if
   and where it clipped.
-- **Live meter** of the sound while recording.
+- **Live meter** of the sound while recording, and before it: with the camera screen up, the app
+  listens to the input as the take would, so the gain can be set and the clip lights watched
+  before pressing Record, and *"Listening to: …"* shows the USB mic is the one heard (Settings:
+  *Level meter before recording*, on by default).
 - **Microphone processing** (Settings): Android's voice processing, or raw capture for a mic that's
   already clean.
 - **Also save the sound as WAV** (Settings): a lossless copy of the sound beside the video, starting

@@ -125,6 +125,10 @@ class SettingsActivity : AppCompatActivity() {
                 settings.captureSource = sources[it]
             }
         }
+        row(R.string.setting_monitor, { getString(if (settings.monitorLevel) R.string.on else R.string.off) }) {
+            settings.monitorLevel = !settings.monitorLevel
+            refresh()
+        }
         row(R.string.setting_wav, { getString(if (settings.saveWav) R.string.on else R.string.off) }) {
             settings.saveWav = !settings.saveWav
             refresh()
