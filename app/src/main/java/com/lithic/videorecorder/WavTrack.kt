@@ -90,14 +90,16 @@ class WavTrack(
                         }
                     }
                     awaitFinishing() // the one before: hours ago
-                    current = null
-                    finishing = thread(name = "wav-part-finish") {
+                    // Started before the part is let go of: if no thread can be had, fail()
+                    // still has it to finish.
+                    finishing = thread(name = "wav-part-finish", isDaemon = true) {
                         try {
                             part.finish()
                         } catch (t: Throwable) {
                             finishError = t
                         }
                     }
+                    current = null
                     current = open(parts)
                     parts++
                     framesInPart = 0

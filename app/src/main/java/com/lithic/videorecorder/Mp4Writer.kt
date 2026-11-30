@@ -187,7 +187,7 @@ object AnnexB {
  *   date the video by it.
  */
 class Mp4Writer(
-    file: File,
+    private val file: File,
     private val rotationDegrees: Int,
     private val fragmentUs: Long = 1_000_000L,
     private val syncEveryFragments: Int = 5,
@@ -464,20 +464,16 @@ class Mp4Writer(
         private set
 
     /**
-     * Tries, after what is queued before it, whether the file can grow past what FAT32 holds: made
-     * that long and a byte more for a moment, then as it was. A card's file system can't be read
-     * through Android's API, and exFAT, which most cards over 32 GB are, holds files of any size.
+     * Tries, after what is queued before it, whether the file can grow past what FAT32 holds
+     * ([WavPcmEncoder.canGrowPast]). A card's file system can't be read through Android's API,
+     * and exFAT, which most cards over 32 GB are, holds files of any size. Not with too little
+     * free for the moment's growth and a margin: the answer is then no, and the take splits,
+     * rather than run the card out of space while it records.
      */
     override fun startFat32Probe() = disk.submit(0L) {
-        val length = raf.length()
-        growsPastFat32 = try {
-            raf.setLength(maxOf(length, FAT32_MAX_FILE + 1))
-            true
-        } catch (_: java.io.IOException) {
-            false // EFBIG: FAT32 (or no room, which comes to the same)
-        } finally {
-            try { raf.setLength(length) } catch (_: java.io.IOException) {}
-        }
+        val growth = WavPcmEncoder.FAT32_MAX_FILE + 1 - raf.length()
+        val room = (file.absoluteFile.parentFile ?: file).usableSpace
+        growsPastFat32 = room >= growth + PROBE_FREE_MARGIN_BYTES && WavPcmEncoder.canGrowPast(raf, WavPcmEncoder.FAT32_MAX_FILE)
     }
 
     /** The fragmented header's movie header: no length yet ([Mp4Finish.finalMoov] puts it in). */
@@ -678,6 +674,9 @@ class Mp4Writer(
         private const val MAX_QUEUED_BYTES = 64L shl 20
 
         private val FREE = "free".toByteArray(Charsets.US_ASCII)
+
+        /** Free space to leave beyond the try's growth: the take goes on writing meanwhile. */
+        private const val PROBE_FREE_MARGIN_BYTES = 256L shl 20
 
     }
 }

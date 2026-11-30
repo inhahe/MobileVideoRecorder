@@ -682,7 +682,7 @@ class MainActivity : AppCompatActivity() {
         val rec = recording
         // The take's own length: what is paused isn't in it.
         val ms = if (rec != null) SystemClock.elapsedRealtime() - recordingStartedAt - rec.pausedMs() else 0L
-        // A file whose storage fills before its end is written can't be played: stop in time.
+        // Stopped while there is room to end the file whole (an ordinary MP4, not one to finish later).
         if (rec != null && !stopping && ms - lastSpaceCheckMs >= SPACE_CHECK_MS) {
             lastSpaceCheckMs = ms
             if (StorageUtil.freeBytes(settings.saveDirectoryFile()) < lowSpaceBytes(rec.format)) {

@@ -147,10 +147,11 @@ rate the AAC encoder claims but doesn't do. The WAV, when kept, has the capture 
   Android's `ColorUtils` maps them), so players don't have to guess the range.
 - One take is one MP4, however long, unless it is saved on a FAT32 card, whose files stop short
   of 4 GiB. Android's API can't tell FAT32 from exFAT, so on a removable card
-  (`AvMuxer.fileSizeLimit`) the first file is asked, 256 MB before that, whether it can grow past
-  it (`Mp4Part.startFat32Probe`: the file made a byte longer than FAT32 holds for a moment, in
-  order with the writes); exFAT, which most cards over 32 GB are, says yes, and the take stays
-  one file. Otherwise (or with no answer yet) within 64 MB of the limit (room for the index and
+  (`AvMuxer.fileSizeLimit`) the first file is asked, 80 MB before that, whether it can grow past
+  it (`Mp4Part.startFat32Probe`, in order with the writes: the file made a byte longer than FAT32
+  holds for a moment, which grows it by those 80 MB or so, on exFAT taking the clusters and, on
+  older drivers, writing zeros; not with too little free space, when the answer is no); exFAT,
+  which most cards over 32 GB are, says yes, and the take stays one file. Otherwise (or with no answer yet) within 64 MB of the limit (room for the index and
   for the picture until the next keyframe, at most a second), the file ends at the next keyframe
   and the take goes on in `<name>_part2.mp4`, `_part3`, ..., each starting at 0 with a keyframe. The sound before the
   keyframe goes to the old file, which stays open until the sound has passed that point.
@@ -258,3 +259,7 @@ What the JVM tests can't reach, in the order worth checking:
 8. **The meter coming back:** with the camera screen up and no take recording, restart Android's
    audio (`adb shell killall audioserver`, or unplug and replug the USB mic): the meter must
    move again within a couple of seconds.
+9. **A long take on a card:** on an exFAT card (most over 32 GB), a take past 4 GB stays one MP4
+   (and one WAV); on a FAT32 card (32 GB or less, as a rule) it goes on in `_part2`, cleanly at a
+   keyframe. The app tries which by making the file a little longer than 4 GiB for a moment: check
+   that FAT32 really refuses it through Android's storage layer, or the take would fail at 4 GB.

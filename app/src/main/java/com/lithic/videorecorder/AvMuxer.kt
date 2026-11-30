@@ -205,6 +205,6 @@ class AvMuxer(
          * (whether it is can't be read through Android's API: the take tries, nearing it, and
          * goes on in one file on exFAT). Elsewhere there's no limit worth the name.
          */
-        fun fileSizeLimit(dir: File): Long = if (SaveFolders.onRemovableStorage(dir)) FAT32_MAX_FILE else Long.MAX_VALUE
+        fun fileSizeLimit(dir: File): Long = if (SaveFolders.onRemovableStorage(dir)) WavPcmEncoder.FAT32_MAX_FILE else Long.MAX_VALUE
     }
 }

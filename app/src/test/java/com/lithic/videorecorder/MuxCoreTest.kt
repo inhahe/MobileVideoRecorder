@@ -245,6 +245,25 @@ class MuxCoreTest {
     }
 
     @Test
+    fun theCardIsAskedOnlyJustBeforeTheSplitWouldBeDue() {
+        // Asking grows the file to past 4 GiB for a moment: by as little as can be.
+        val mb = 1L shl 20
+        val core = MuxCore(openPart = { _ -> FakePart().also { parts.add(it) } }, frameUs = frameUs, partLimitBytes = MuxCore.PART_MARGIN_BYTES + 100 * mb)
+        core.setVideoFormat("v")
+        core.noAudio()
+        val sample = ByteBuffer.wrap(ByteArray(mb.toInt()))
+        var written = 0
+        while (parts.isEmpty() || parts[0].probes == 0) {
+            core.writeVideo(sample.duplicate(), 33_333L * written, keyFrame = written == 0)
+            written++
+            assertTrue("never asked", written < 200)
+        }
+        // Not before the file is within PROBE_MARGIN_BYTES of its limit: 84 MB of the 100 left.
+        assertTrue("asked after $written MB", written >= 84)
+        assertEquals(MuxCore.PART_MARGIN_BYTES + (16L shl 20), MuxCore.PROBE_MARGIN_BYTES)
+    }
+
+    @Test
     fun aFat32CardOrNoAnswerSplitsAsBefore() {
         for (answer in listOf(false, null)) {
             parts.clear()

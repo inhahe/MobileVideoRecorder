@@ -5,8 +5,8 @@ Open bugs, limits and debt, each with where it lives and what fixing it would ta
 - **Not yet tested on a phone.** Built and unit-tested on the PC only (2026-11-29): the camera
   sessions, the encoders, the muxing and above all the sync need recordings on the phone (see
   `design.md`, *Checking a build on the phone*, for the list). Until then treat it as unproven.
-  Splitting at 4 GB can only be seen on a removable card, and the gap filling only when the input
-  really loses sound.
+  Splitting at 4 GB can only be seen on a FAT32 card (check 9), and the gap filling only when the
+  input really loses sound.
 
 - **Recording ends when the app leaves the screen.** Android takes the camera from an app that isn't
   in front, so a call or a press of Home stops the video (it is saved). A foreground service of

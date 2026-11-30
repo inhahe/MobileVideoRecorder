@@ -99,7 +99,7 @@ class AudioCapture(
     @Volatile var wavError: Throwable? = null
         private set
 
-    private val frameBytes = 2 * spec.channels
+    private val frameBytes = spec.frameBytes
 
     /**
      * The sound's capture frame at [nanos], for a pause to begin or end at; null until the sound
@@ -457,7 +457,7 @@ private class AacTrack(
      */
     fun encode(data: ByteArray, offset: Int, length: Int) {
         val c = codec ?: return
-        val frameBytes = 2 * spec.channels
+        val frameBytes = spec.frameBytes
         var done = 0
         // The priming of the encoder that is really in use, by its own name.
         if (skipFrames < 0) skipFrames = primingFrames(c.name).toLong()
