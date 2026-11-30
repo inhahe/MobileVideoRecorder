@@ -164,6 +164,9 @@ class VideoRecording(
         deleteWav()
     }
 
+    /** Whether [stop] waits for thread [t] to end: one of the take's own. */
+    private fun waitsOn(t: Thread): Boolean = audio.runsOn(t) || video?.runsOn(t) == true || camera.runsOn(t)
+
     private fun deleteWav() {
         audio.wavFiles.forEach { it.delete() }
         wavFile?.delete()
@@ -182,10 +185,13 @@ class VideoRecording(
          * written only when its take ends, and without one none of it plays: a crash an hour in
          * would lose the hour. (The WAV is readable as it is.) Installed once.
          *
-         * The take is finished on a thread of its own, and the crashed thread let end: [stop]
-         * waits for the threads it ends (capture, the encoder, the camera's), and the crashed
-         * one may be one of them. A crash while another thread is in [stop] waits for it; one
-         * inside it (the monitor let go as that thread unwinds) leaves it alone.
+         * Where the crashed thread is one [stop] waits for (capture, the encoder, the camera's),
+         * the take is finished on a thread of its own, and the crashed one let end. Anywhere else
+         * (the main thread, above all) it is finished right there: once the handler returns from
+         * a main-thread crash, the runtime begins shutting down, which the finishing must not race.
+         * A crash while another thread is in [stop] waits for it; one inside it (the monitor let
+         * go as that thread unwound) leaves it alone. Android's own handler runs in the end,
+         * always.
          */
         @Synchronized
         fun guardAgainstCrashes() {
@@ -194,16 +200,26 @@ class VideoRecording(
             val previous = Thread.getDefaultUncaughtExceptionHandler()
             Thread.setDefaultUncaughtExceptionHandler { thread, error ->
                 val take = active
-                if (take == null) {
-                    previous?.uncaughtException(thread, error)
+                val finish = {
+                    try {
+                        if (take != null) synchronized(take) { if (!take.stopping) take.stop() }
+                    } catch (_: Throwable) {
+                    }
+                }
+                if (take != null && take.waitsOn(thread)) {
+                    val handedOver = try {
+                        Thread({
+                            finish()
+                            previous?.uncaughtException(thread, error)
+                        }, "finish-on-crash").start()
+                        true
+                    } catch (_: Throwable) {
+                        false // no thread to be had: the take can't be finished without this one
+                    }
+                    if (!handedOver) previous?.uncaughtException(thread, error)
                 } else {
-                    Thread({
-                        try {
-                            synchronized(take) { if (!take.stopping) take.stop() }
-                        } catch (_: Throwable) {
-                        }
-                        previous?.uncaughtException(thread, error)
-                    }, "finish-on-crash").start()
+                    finish()
+                    previous?.uncaughtException(thread, error)
                 }
             }
         }

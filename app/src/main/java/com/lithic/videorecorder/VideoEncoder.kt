@@ -54,6 +54,9 @@ class VideoEncoder(size: VideoSize, fps: Int, bitrateMbps: Int, private val muxe
         }
     }
 
+    /** Whether [t] is the encoder's own thread, which moves its frames into the muxer. */
+    fun runsOn(t: Thread): Boolean = t === worker
+
     fun start() {
         codec.start()
         worker = thread(name = "video-encoder") {

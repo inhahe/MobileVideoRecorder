@@ -113,6 +113,9 @@ class AudioCapture(
     private val channelMask =
         if (spec.channels >= 2) AndroidAudioFormat.CHANNEL_IN_STEREO else AndroidAudioFormat.CHANNEL_IN_MONO
 
+    /** Whether [t] is capture's own thread. */
+    fun runsOn(t: Thread): Boolean = t === worker
+
     @SuppressLint("MissingPermission") // RECORD_AUDIO is checked before recording starts.
     fun start() {
         val minBuffer = AudioRecord.getMinBufferSize(spec.sampleRate, channelMask, AndroidAudioFormat.ENCODING_PCM_16BIT)

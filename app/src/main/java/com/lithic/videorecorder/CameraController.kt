@@ -136,7 +136,7 @@ class CameraController(context: Context, private val onError: (message: String, 
             // A new session closes the old one, so once it is configured the encoder's surface is free.
             if (device == null) done.countDown() else configure(then = { done.countDown() })
         }
-        done.await(STOP_TIMEOUT_S, TimeUnit.SECONDS)
+        await(done)
     }
 
     /**
@@ -170,7 +170,21 @@ class CameraController(context: Context, private val onError: (message: String, 
             closeNow()
             done.countDown()
         }
-        done.await(STOP_TIMEOUT_S, TimeUnit.SECONDS)
+        await(done)
+    }
+
+    /** Whether [t] is the camera's own thread. */
+    fun runsOn(t: Thread): Boolean = t === thread
+
+    /**
+     * Waits (up to a few seconds) for work posted to the camera's thread. Not for the timeout if
+     * the thread has died (a crash on it): its looper is gone, and what was posted never runs.
+     */
+    private fun await(done: CountDownLatch) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(STOP_TIMEOUT_S)
+        while (!done.await(AWAIT_STEP_MS, TimeUnit.MILLISECONDS)) {
+            if (!thread.isAlive || System.nanoTime() > deadline) return
+        }
     }
 
     /** Closes the camera and ends its thread, for good. */
@@ -298,5 +312,6 @@ class CameraController(context: Context, private val onError: (message: String, 
 
     companion object {
         private const val STOP_TIMEOUT_S = 3L
+        private const val AWAIT_STEP_MS = 50L
     }
 }
