@@ -81,8 +81,18 @@ class AudioCapture(
     @Volatile var onRoutingChanged: (() -> Unit)? = null
     private val routingListener = AudioRouting.OnRoutingChangedListener { onRoutingChanged?.invoke() }
 
-    /** How the sound has clipped so far. Written only by the capture thread, a whole record at a time. */
+    /**
+     * How the input has clipped so far, in every buffer read: what the clip lights show. Written
+     * only by the capture thread, a whole record at a time.
+     */
     @Volatile var clips: ClipRecord = ClipRecord.NONE
+        private set
+
+    /**
+     * How the take's own sound has clipped: [clips] less what clipped in a pause, which the take
+     * leaves out. What the message after the take goes by. Written as [clips] is.
+     */
+    @Volatile var takeClips: ClipRecord = ClipRecord.NONE
         private set
 
     /**
@@ -166,7 +176,7 @@ class AudioCapture(
                 val clipped = Gain.apply(buffer, read, gainLinear)
                 if (clipped.any) clips = clips.add(clipped, SystemClock.elapsedRealtime())
                 analyzer?.push(buffer, read, spec.channels, spec.sampleRate)
-                aligner.deliver(buffer, read)
+                aligner.deliver(buffer, read, clipped)
             },
             clearMeter = { analyzer?.reset() },
             isRecording = { recording },
@@ -259,8 +269,9 @@ class AudioCapture(
      * drops what came before that frame (or pads silence) and passes everything on, filling with
      * silence the sound the input loses on the way (or dropping what it delivers too much). The
      * sound goes on [HOLD_BACK_SECONDS] late ([SoundDelay]), so that silence can go where the
-     * sound was lost, which is known only a second or so after. Used on the capture thread, and
-     * by [flush] once it has ended.
+     * sound was lost, which is known only a second or so after; the pauses are left out as it
+     * comes out of that ([PauseCut]), where every frame's place is known. Used on the capture
+     * thread, and by [flush] once it has ended.
      */
     private inner class Aligner(private val ar: AudioRecord) {
         val clock = SoundClock(spec.sampleRate)
@@ -278,20 +289,33 @@ class AudioCapture(
             holdFrames = spec.sampleRate.toLong() * HOLD_BACK_SECONDS,
             // Enough for the encoder's priming and first frames: the MP4 starts with them.
             startFrames = spec.sampleRate.toLong() / 4,
-            out = { data, offset, length -> put(data, offset, length) },
-            silence = { frames -> feedSilence(frames) },
+            // Nothing comes out before the first sound goes in, by which time [align] has made it.
+            out = { data, offset, length -> cut.sound(data, offset, length) },
+            silence = { frames -> cut.silence(frames) },
         )
+
+        /** The pauses left out of what the hold-back passes on; made by [align]. */
+        private lateinit var cut: PauseCut
 
         private inner class Chunk(val startFrame: Long, val data: ByteArray)
 
-        fun deliver(buffer: ByteArray, read: Int) {
+        /** Takes [read] bytes of [buffer], the gain applied, which clipped as [clipped] says. */
+        fun deliver(buffer: ByteArray, read: Int, clipped: ClipCount) {
             val startFrame = framesRead
-            framesRead += read / frameBytes
+            val frames = (read / frameBytes).toLong()
+            framesRead += frames
+            if (clipped.any) {
+                // Roughly placed (a gap not yet confirmed moves it): enough to say whether it was paused.
+                val first = clock.captureFrameOf(startFrame)
+                if (pauses.keptFrames(first, first + frames).isNotEmpty()) {
+                    takeClips = takeClips.add(clipped, SystemClock.elapsedRealtime())
+                }
+            }
             val gap = readTimestamp()
             pollAac()
             if (aligned) {
                 gap?.let { correct(it) }
-                holdOutsidePauses(startFrame, buffer.copyOf(read))
+                hold(startFrame, buffer.copyOf(read))
                 // The video has no sound any more: end the take, as any capture failure does.
                 aacFailure?.let { throw it }
                 return
@@ -339,6 +363,14 @@ class AudioCapture(
             // rather than fill the track with hours of silence.
             val apart = abs(offset) / spec.sampleRate
             check(apart <= MAX_HOLD_SECONDS) { "The sound's and the picture's clocks are $apart s apart" }
+            // The hold-back's first frame is the one captured with the picture's first frame, or,
+            // when the sound started after that, the sound's own first, after the silence put first.
+            cut = PauseCut(
+                frameBytes, pauses,
+                next = clock.captureFrameAt(videoStartNanos)!! + maxOf(0L, -offset),
+                out = { data, from, length -> put(data, from, length) },
+                outSilence = { frames -> feedSilence(frames) },
+            )
             if (offset < 0) feedSilence(-offset) else skipFrames = offset
             aligned = true
             for (chunk in held) hold(chunk.startFrame, chunk.data)
@@ -357,19 +389,6 @@ class AudioCapture(
             skipFrames -= skip
             val bytes = (skip * frameBytes).toInt()
             if (bytes < data.size) delay.add(start + skip, data.copyOfRange(bytes, data.size))
-        }
-
-        /** [hold]s what of delivered frames from [start] falls outside the take's pauses. */
-        private fun holdOutsidePauses(start: Long, data: ByteArray) {
-            val frames = (data.size / frameBytes).toLong()
-            val first = clock.captureFrameOf(start)
-            val kept = pauses.keptFrames(first, first + frames)
-            if (kept.size == 1 && kept[0].first == first && kept[0].last == first + frames - 1) return hold(start, data)
-            for (range in kept) {
-                val from = ((range.first - first) * frameBytes).toInt()
-                val until = ((range.last + 1 - first) * frameBytes).toInt()
-                hold(start + (range.first - first), data.copyOfRange(from, until))
-            }
         }
 
         /**

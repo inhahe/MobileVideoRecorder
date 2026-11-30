@@ -21,20 +21,10 @@ class PausesTest {
     @Test
     fun thePictureLeavesOutWhatIsInAPauseAndClosesTheGap() {
         val p = twoPauses()
-        assertEquals(0L, p.nanosBefore(9 * second))
-        assertNull(p.nanosBefore(12 * second))
-        assertEquals(5 * second, p.nanosBefore(15 * second)) // the first frame after it
-        assertEquals(5 * second, p.nanosBefore(19 * second))
-        assertNull(p.nanosBefore(20 * second))
-        assertEquals(6 * second, p.nanosBefore(30 * second))
-    }
-
-    @Test
-    fun theSameBySoundFrames() {
-        val p = twoPauses()
         assertEquals(0L, p.framesBefore(479_999))
         assertNull(p.framesBefore(480_000))
-        assertEquals(240_000L, p.framesBefore(720_000))
+        assertEquals(240_000L, p.framesBefore(720_000)) // the first frame after it
+        assertNull(p.framesBefore(1_000_000))
         assertEquals(288_000L, p.framesBefore(2_000_000))
     }
 
@@ -54,7 +44,7 @@ class PausesTest {
         val p = Pauses()
         p.begin(10 * second, 480_000)
         assertTrue(p.paused)
-        assertNull(p.nanosBefore(100 * second))
+        assertNull(p.framesBefore(2_000_000))
         assertEquals(listOf(0L until 480_000L), p.keptFrames(0, 2_000_000))
         assertEquals(3 * second, p.pausedNanos(13 * second))
         p.end(14 * second, 672_000)
@@ -63,11 +53,72 @@ class PausesTest {
     }
 
     @Test
-    fun withoutSoundOnlyTheTimesCount() {
+    fun aPauseGoesByTheSoundsFramesAlways() {
         val p = Pauses()
-        p.begin(10 * second, -1)
-        p.end(12 * second, -1)
-        assertEquals(2 * second, p.nanosBefore(13 * second))
-        assertEquals(listOf(0L until 100L), p.keptFrames(0, 100)) // no frames to leave out
+        assertTrue(runCatching { p.begin(10 * second, -1) }.isFailure)
+        assertTrue(p.isEmpty)
+        p.begin(10 * second, 480_000)
+        assertTrue(runCatching { p.end(12 * second, -1) }.isFailure)
+        assertTrue(p.paused)
+    }
+
+    // --- the sound as it leaves the hold-back -------------------------------------------------
+
+    /**
+     * 4000 frames delivered (mono, each frame's two bytes its delivered index), through a hold-back
+     * of 1000 into a cut of pauses; a gap of [gapFrames] of lost sound found just before delivered
+     * frame [gapAt], and confirmed [confirmAfter] frames later. Returns what came out, contiguous
+     * runs merged: "s<from>-<until>" for sound (delivered indexes), "z<frames>" for silence.
+     */
+    private fun throughHoldBack(pauses: Pauses, gapAt: Long, gapFrames: Long, confirmAfter: Long): List<String> {
+        val out = ArrayList<String>()
+        fun sound(from: Int, until: Int) {
+            val last = out.lastOrNull()
+            if (last != null && last.startsWith("s") && last.substringAfter('-').toInt() == from) {
+                out[out.size - 1] = last.substringBefore('-') + "-" + until
+            } else {
+                out.add("s$from-$until")
+            }
+        }
+        val cut = PauseCut(2, pauses, next = 0, out = { data, offset, length ->
+            val first = ((data[offset].toInt() and 0xFF) shl 8) or (data[offset + 1].toInt() and 0xFF)
+            sound(first, first + length / 2)
+        }, outSilence = { frames -> out.add("z$frames") })
+        val delay = SoundDelay(2, holdFrames = 1_000, startFrames = 0,
+            out = { data, offset, length -> cut.sound(data, offset, length) },
+            silence = { frames -> cut.silence(frames) })
+        for (start in 0 until 4_000 step 100) {
+            delay.add(start.toLong(), ByteArray(200) { i -> ((start + i / 2) shr (if (i % 2 == 0) 8 else 0)).toByte() })
+            if (start + 100L == gapAt + confirmAfter) delay.gap(gapAt, gapFrames)
+        }
+        delay.flush()
+        return out
+    }
+
+    /** Paused from capture frame 1000 to 3000. */
+    private fun pausedFrom1000To3000() = Pauses().apply {
+        begin(1 * second, 1_000)
+        end(3 * second, 3_000)
+    }
+
+    @Test
+    fun silenceForSoundLostInAPauseIsLeftOutWithIt() {
+        // 200 frames lost just before delivered frame 1500, in the pause; confirmed 1000 later.
+        // Capture frames: delivered 0-1499 at 0-1499, the silence 1500-1699, delivered 1500 on
+        // from 1700; the pause leaves out 1000-2999, which is delivered 1000-2799.
+        assertEquals(listOf("s0-1000", "s2800-4000"), throughHoldBack(pausedFrom1000To3000(), gapAt = 1_500, gapFrames = 200, confirmAfter = 1_000))
+    }
+
+    @Test
+    fun soundLostJustBeforeAPauseIsPlacedWhereItWas() {
+        // 200 frames lost before delivered frame 900, confirmed only once the pause has begun:
+        // the silence is at capture frames 900-1099, so half of it is before the pause, and the
+        // pause's end, capture frame 3000, is delivered frame 2800.
+        assertEquals(listOf("s0-900", "z100", "s2800-4000"), throughHoldBack(pausedFrom1000To3000(), gapAt = 900, gapFrames = 200, confirmAfter = 1_000))
+    }
+
+    @Test
+    fun withoutPausesEverythingGoesThrough() {
+        assertEquals(listOf("s0-1500", "z200", "s1500-4000"), throughHoldBack(Pauses(), gapAt = 1_500, gapFrames = 200, confirmAfter = 1_000))
     }
 }

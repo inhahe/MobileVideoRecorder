@@ -120,7 +120,10 @@ class SoundClock(val sampleRate: Int) {
     @Synchronized
     fun captureFrameAt(nanos: Long): Long? = if (startFrame == null) null else positionAt(nanos).roundToLong()
 
-    /** Delivered frame [delivered] as a capture frame, as [captureFrameAt] counts them. */
+    /**
+     * Delivered frame [delivered] as a capture frame, as [captureFrameAt] counts them, by the gaps
+     * confirmed so far: one not yet confirmed, before [delivered], would move it by its length.
+     */
     @Synchronized
     fun captureFrameOf(delivered: Long): Long = delivered + correction
 

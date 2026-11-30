@@ -152,18 +152,19 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
 
     /**
      * Where a frame captured at [capturedNanos] goes in the file, in microseconds, the pauses before
-     * it taken out; null if it was captured in one. By the sound's timeline when there is one, as
-     * the sound itself leaves pauses out by its frames; else by the clock.
+     * it taken out; null if it was captured in one. By the sound's timeline once it has started,
+     * as the sound itself leaves pauses out by its frames; until then (no pause can have begun)
+     * and in a take without sound, by the clock.
      */
     private fun placeOutsidePauses(capturedNanos: Long): Long? {
         val clock = soundClock
         val frame = clock?.captureFrameAt(capturedNanos)
-        if (clock != null && frame != null) {
-            val before = pauses.framesBefore(frame) ?: return null
-            return clock.fileUsAt(capturedNanos)!! - before * 1_000_000L / clock.sampleRate
+        if (clock == null || frame == null) {
+            check(pauses.isEmpty) { "a pause before the sound's clock started" }
+            return (capturedNanos - videoStartNanos) / 1000L
         }
-        val before = pauses.nanosBefore(capturedNanos) ?: return null
-        return (capturedNanos - videoStartNanos - before) / 1000L
+        val before = pauses.framesBefore(frame) ?: return null
+        return clock.fileUsAt(capturedNanos)!! - before * 1_000_000L / clock.sampleRate
     }
 
     /**

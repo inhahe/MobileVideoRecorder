@@ -49,6 +49,7 @@ class VideoRecording(
         /** What ended the WAV before the take did (the take went on), if anything did. */
         val wavError: Throwable?,
         val durationUs: Long,
+        /** How the take's sound clipped (not counting what clipped while paused, which isn't in it). */
         val clips: ClipRecord,
         /** What ended the recording early or spoiled part of it, if anything did. */
         val error: Throwable?,
@@ -71,6 +72,7 @@ class VideoRecording(
         get() = audio.onRoutingChanged
         set(value) { audio.onRoutingChanged = value }
 
+    /** How the input has clipped so far, paused or not: what the clip lights show. */
     val clips: ClipRecord get() = audio.clips
 
     /** Whether the picture has started (its first frame is in). */
@@ -96,11 +98,14 @@ class VideoRecording(
         return true
     }
 
-    /** Goes on with the take after [pause], from a fresh keyframe. */
+    /**
+     * Goes on with the take after [pause], from a fresh keyframe. Once the sound has stopped (the
+     * take is ending) there is nothing to go on with, and the pause stays.
+     */
     fun resume() {
         if (!pauses.paused) return
         val now = System.nanoTime()
-        pauses.end(now, audio.captureFrameAt(now) ?: -1L)
+        pauses.end(now, audio.captureFrameAt(now) ?: return)
         video?.requestKeyframe()
         camera.setDrawing(true)
     }
@@ -179,7 +184,7 @@ class VideoRecording(
             wavFiles = if (kept) audio.wavFiles.toList() else emptyList(),
             wavError = audio.wavError,
             durationUs = muxer.videoEndUs,
-            clips = audio.clips,
+            clips = audio.takeClips,
             error = errors.firstOrNull(),
             timedExactly = audio.timedExactly && muxer.pictureTimedExactly,
         )
