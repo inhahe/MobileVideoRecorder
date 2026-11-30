@@ -254,7 +254,8 @@ class AudioCapture(
         private var heldBytes = 0L
         private var framesRead = 0L
         private var aligned = false
-        private var dropBytes = 0L
+        /** Frames delivered before the picture's first, still to leave out. */
+        private var skipFrames = 0L
 
         private val maxHeldBytes = spec.sampleRate.toLong() * frameBytes * MAX_HOLD_SECONDS
         private val delay = SoundDelay(
@@ -262,7 +263,7 @@ class AudioCapture(
             holdFrames = spec.sampleRate.toLong() * HOLD_BACK_SECONDS,
             // Enough for the encoder's priming and first frames: the MP4 starts with them.
             startFrames = spec.sampleRate.toLong() / 4,
-            out = { data, offset, length -> feed(data, offset, length) },
+            out = { data, offset, length -> put(data, offset, length) },
             silence = { frames -> feedSilence(frames) },
         )
 
@@ -272,9 +273,10 @@ class AudioCapture(
             val startFrame = framesRead
             framesRead += read / frameBytes
             val gap = readTimestamp()
+            pollAac()
             if (aligned) {
                 gap?.let { correct(it) }
-                delay.add(startFrame, buffer.copyOf(read))
+                hold(startFrame, buffer.copyOf(read))
                 // The video has no sound any more: end the take, as any capture failure does.
                 aacFailure?.let { throw it }
                 return
@@ -322,11 +324,40 @@ class AudioCapture(
             // rather than fill the track with hours of silence.
             val apart = abs(offset) / spec.sampleRate
             check(apart <= MAX_HOLD_SECONDS) { "The sound's and the picture's clocks are $apart s apart" }
-            if (offset < 0) feedSilence(-offset) else dropBytes = offset * frameBytes
+            if (offset < 0) feedSilence(-offset) else skipFrames = offset
             aligned = true
-            for (chunk in held) delay.add(chunk.startFrame, chunk.data)
+            for (chunk in held) hold(chunk.startFrame, chunk.data)
             held.clear()
             heldBytes = 0
+        }
+
+        /**
+         * Delivered sound from [start] into the hold-back, less what came before the picture's first
+         * frame ([skipFrames]): left out here, not after it, so the sound [SoundDelay] lets through
+         * at once is sound the track keeps.
+         */
+        private fun hold(start: Long, data: ByteArray) {
+            val skip = min(skipFrames, (data.size / frameBytes).toLong())
+            if (skip == 0L) return delay.add(start, data)
+            skipFrames -= skip
+            val bytes = (skip * frameBytes).toInt()
+            if (bytes < data.size) delay.add(start + skip, data.copyOfRange(bytes, data.size))
+        }
+
+        /**
+         * Collects what the AAC encoder has put out. Called for every buffer read, not only when
+         * sound goes in: after the start, the hold-back lets nothing through for two seconds,
+         * and the MP4 can't start until the first encoded sample reaches it.
+         */
+        private fun pollAac() {
+            val track = aac ?: return
+            try {
+                track.poll()
+            } catch (t: Throwable) {
+                aacFailure = t
+                track.release()
+                aac = null
+            }
         }
 
         /** Puts silence in for [gap] where the sound was lost (or leaves frames out, the other way). */
@@ -348,19 +379,6 @@ class AudioCapture(
             }
         }
 
-        /** Delivered sound into the track, less what the start leaves out ([dropBytes]). */
-        private fun feed(data: ByteArray, offset: Int, length: Int) {
-            var off = offset
-            var len = length
-            if (dropBytes > 0) {
-                val skip = min(dropBytes, len.toLong()).toInt()
-                off += skip
-                len -= skip
-                dropBytes -= skip
-                if (len <= 0) return
-            }
-            put(data, off, len)
-        }
 
         /** Why the AAC track failed, if it did: the WAV goes on regardless. */
         var aacFailure: Throwable? = null
@@ -496,6 +514,9 @@ private class AacTrack(
         }
         return samplesWritten > 0
     }
+
+    /** Moves what the encoder has put out into the muxer, without waiting. */
+    fun poll() = drain(endOfStream = false)
 
     private fun drain(endOfStream: Boolean) {
         val c = codec ?: return
