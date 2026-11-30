@@ -165,14 +165,15 @@ class WavPcmEncoder internal constructor(
         /**
          * What [file], a WAV this app wrote, was left as: [FileState.CUT_OFF] if its take never
          * reached [finish] (its sizes still unknown, or, past 4 GiB, a second or so short of its
-         * end), [FileState.EMPTY] if not a frame of sound reached it then, [FileState.UNKNOWN] if
-         * it isn't laid out as this app writes. A size it states is taken as it is: only the
-         * marks of a take cut off count. (Not in the voice recorder's copy.)
+         * end), [FileState.EMPTY] if not a frame of sound reached it then (nor, maybe, its whole
+         * header), [FileState.UNKNOWN] if it isn't laid out as this app writes,
+         * [FileState.UNREACHABLE] if it can't be read now. A size it states is taken as it is:
+         * only the marks of a take cut off count. (Not in the voice recorder's copy.)
          */
         internal fun inspectCutOff(file: File): FileState = try {
             RandomAccessFile(file, "r").use { cutOffLayout(it).state }
-        } catch (_: Exception) {
-            FileState.UNKNOWN
+        } catch (_: java.io.IOException) {
+            FileState.UNREACHABLE
         }
 
         /**
@@ -198,7 +199,15 @@ class WavPcmEncoder internal constructor(
         private class CutOffLayout(val state: FileState, val sampleRate: Int = 0, val channels: Int = 0)
 
         private fun cutOffLayout(f: RandomAccessFile): CutOffLayout {
-            if (f.length() < HEADER_BYTES) return CutOffLayout(FileState.UNKNOWN)
+            if (f.length() < HEADER_BYTES) {
+                // Cut off before its header was whole: nothing of the take in it, if what there is
+                // starts as the header does.
+                val start = ByteArray(minOf(f.length(), 4L).toInt())
+                f.seek(0)
+                f.readFully(start)
+                val ours = start.contentEquals("RIFF".toByteArray(Charsets.US_ASCII).copyOf(start.size))
+                return CutOffLayout(if (ours) FileState.EMPTY else FileState.UNKNOWN)
+            }
             val h = ByteArray(HEADER_BYTES)
             f.seek(0)
             f.readFully(h)

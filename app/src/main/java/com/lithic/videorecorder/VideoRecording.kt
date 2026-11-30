@@ -33,13 +33,16 @@ class VideoRecording(
     private val onFileMade: (File) -> Unit = {},
 ) {
     /** The files this take has made, or was about to: what [onFileMade] was told. */
-    private val made = java.util.Collections.synchronizedList(ArrayList<File>())
+    private val noted = java.util.Collections.synchronizedList(ArrayList<File>())
 
-    /** The files this take made, or was about to (parts included, deleted ones too). */
-    val madeFiles: List<File> get() = synchronized(made) { made.toList() }
+    /**
+     * Every file [onFileMade] was told of: the take's MP4s and WAVs, parts included, deleted ones
+     * too. (Not [AvMuxer.madeFiles], the MP4s alone.)
+     */
+    val notedFiles: List<File> get() = synchronized(noted) { noted.toList() }
 
     private fun noteMade(file: File) {
-        made.add(file)
+        noted.add(file)
         onFileMade(file)
     }
 
@@ -228,6 +231,9 @@ class VideoRecording(
         /** The take being recorded, if one is: what a crash must finish. */
         @Volatile
         private var active: VideoRecording? = null
+
+        /** Whether a take is under way, from its start until its stop is done, in any screen. */
+        val underWay: Boolean get() = active != null
 
         private var guarded = false
 

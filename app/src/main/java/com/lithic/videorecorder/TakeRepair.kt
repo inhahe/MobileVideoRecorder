@@ -11,9 +11,17 @@ import java.io.File
  */
 internal object TakeRepair {
 
-    /** What [file] was left as; [FileState.UNKNOWN] for one that isn't there. */
-    fun inspect(file: File): FileState = when {
+    /**
+     * What [file] was left as. One that isn't there is [FileState.GONE] if its storage is
+     * there ([mounted]: whether the volume holding a path is in, and readable), else
+     * [FileState.UNREACHABLE], as is one that can't be read now: a card taken out (being copied on
+     * a PC, say) or still mounting, or the access to a folder withdrawn, mustn't make a take that
+     * is only out of reach be forgotten.
+     */
+    fun inspect(file: File, mounted: (File) -> Boolean = { true }): FileState = when {
+        !file.exists() -> if (mounted(file)) FileState.GONE else FileState.UNREACHABLE
         !file.isFile -> FileState.UNKNOWN
+        !file.canRead() -> FileState.UNREACHABLE
         isWav(file) -> WavPcmEncoder.inspectCutOff(file)
         else -> Mp4Finish.inspect(file)
     }
@@ -24,7 +32,7 @@ internal object TakeRepair {
      * it was. Throws if writing fails: the file is then as playable as before.
      */
     fun finish(file: File): FileState {
-        if (!file.isFile) return FileState.UNKNOWN
+        if (!file.isFile) return FileState.GONE
         val state = if (isWav(file)) WavPcmEncoder.finishCutOff(file) else Mp4Finish.finish(file)
         if (state == FileState.EMPTY) file.delete()
         return state

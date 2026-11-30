@@ -41,10 +41,12 @@ class TakeRepairTest {
     }
 
     @Test
-    fun aFileThatIsGoneIsUnknown() {
-        val gone = File(tmp.root, "gone.mp4")
-        assertEquals(FileState.UNKNOWN, TakeRepair.inspect(gone))
-        assertEquals(FileState.UNKNOWN, TakeRepair.finish(gone))
-        assertTrue(!gone.exists())
+    fun aFileNotThereIsGoneOnlyIfItsStorageIsThere() {
+        val missing = File(tmp.root, "gone.mp4")
+        assertEquals(FileState.GONE, TakeRepair.inspect(missing, mounted = { true }))
+        // Its card out, say: out of reach, to be looked at again, not forgotten.
+        assertEquals(FileState.UNREACHABLE, TakeRepair.inspect(missing, mounted = { false }))
+        assertEquals(FileState.GONE, TakeRepair.finish(missing))
+        assertTrue(!missing.exists())
     }
 }

@@ -25,8 +25,8 @@ recorder's own capture code, and puts the two into one MP4 itself.
 | `AudioCapture.kt` | The voice recorder's capture (`AudioRecord`, `CaptureLoop`, `Gain`, `ClipRecord`, the meter) plus the alignment (`Aligner`) and the AAC encoder into the muxer (`AacTrack`), and the optional WAV (`WavPcmEncoder`). |
 | `AvMuxer.kt` | The MP4, shared by two threads: synchronized; sets time 0 at the first video frame and finds that frame's clock; turns the encoders' formats into `Mp4Track`s; `Mp4Writer` behind `Mp4Part`. |
 | `Mp4Writer.kt` | Pure: the app's own MP4 writer, a "hybrid" MP4 (see *Files*): fragmented while recording, an ordinary MP4 once finished. Also `AnnexB` (the encoder's start codes to MP4's lengths, one copy per sample) and the box builder. Tested with real streams through ffprobe and ffmpeg where they are installed. |
-| `Mp4Finish.kt` | Pure: the finished take's index (`finalMoov`: the fragmented header's boxes, `mvex` out, the durations and the edit list in, each sample table filled), which `Mp4Writer.stop` writes; and, for a take cut off, the same from the file alone (`inspect`, `finish`): the index read back out of the fragments' `moof`s, what follows the last whole fragment cut away, then the index appended and the rest turned `free`, in `stop`'s order. A take stopped and one cut off then finished are the same file, byte for byte (tested). Only this app's layout is read; anything else is left alone. |
-| `TakeRepair.kt` | Pure: a cut-off take's files, MP4 (`Mp4Finish`) or WAV (`WavPcmEncoder.inspectCutOff`/`finishCutOff`: the sizes of what it holds, in whole frames): what each was left as (`FileState`), and finishing it; one with nothing in it is removed. |
+| `Mp4Finish.kt` | Pure: the finished take's index (`finalMoov`: the fragmented header's boxes, `mvex` out, the durations and the edit list in, each sample table filled), which `Mp4Writer.stop` writes; and, for a take cut off, the same from the file alone (`inspect`, `finish`): the index read back out of the fragments' `moof`s, every sample that reached the disk whole kept (a fragment cut off within its samples keeps those, its `mdat` shortened to them), then the index appended and the rest turned `free`, in `stop`'s order, so a finishing cut off can be run again. A take stopped and one cut off then finished are the same file, byte for byte (tested). Only this app's layout is read: a whole box out of place leaves the file alone (`UNKNOWN`); a file cut off before its header was whole is `EMPTY`. |
+| `TakeRepair.kt` | Pure: a cut-off take's files, MP4 (`Mp4Finish`) or WAV (`WavPcmEncoder.inspectCutOff`/`finishCutOff`: the sizes of what it holds, in whole frames): what each was left as (`FileState`: finished, cut off, empty, not this app's, out of reach, gone), and finishing it; one with nothing in it is removed. A file not there is gone only if its storage is there; else, like one that can't be read, out of reach, and looked at again later. |
 | `WriteQueue.kt` | Pure: a file's writes run in order on a thread of their own, so the threads that hand `Mp4Writer` samples (under `AvMuxer`'s lock, the capture thread's among them) never wait for a stalled disk; a caller waits only once 64 MB are queued. The first failure ends the writing and is thrown to the next caller. |
 | `MuxCore.kt` | Pure: what goes into the file when. The file starts once the picture's format and first frame and the sound's first *sample* are in (or the sound has ended without one): a file takes no track once its header is written, and a sound track with no samples has no place in it. Sound is written behind the picture (a sample waits until the picture reaches its time), so at the end the sound past the last frame is left out. Picture held more than 10 s for a sound that never comes goes on without it. A file nearing its size limit ends at the next keyframe, and the take goes on in a new file from there (see *Files*). |
 | `Pauses.kt` | Pure: the take's pauses, in time and in the sound's frames, for both tracks to leave out alike (see *Pause*). |
@@ -203,16 +203,20 @@ thread does better: it finishes the take in progress, into an ordinary MP4, befo
 handler ends the process (`VideoRecording.guardAgainstCrashes`). The WAV is written as it goes
 and plays to where it stopped.
 
-What a killed app or a dead battery leaves is finished afterwards, if the user says so. Every
-file a take makes (its MP4s and WAVs, parts included) is noted as it is made
-(`Settings.unfinishedFiles`) and forgotten when the take ends. On the next start, once a
-process (no take can be under way then), `MainActivity.checkUnfinished` looks at what is still
-noted, off the main thread (`TakeRepair.inspect`): files that are whole (the crash guard
-finished them) or gone are forgotten; if any were left cut off, or with nothing in them, a
-dialog names them. **Finish** makes the cut-off ones whole (`Mp4Finish.finish`: an ordinary MP4,
-the same file Stop would have made of what reached the disk; a WAV given its true sizes) and
-removes the empty ones, then tells the gallery; **Leave as it is** forgets them; dismissed, it
-asks again on the next start. A file that fails to finish stays noted, and plays as it did.
+What a killed app, a dead battery or a failed stop leaves is finished afterwards, if the user
+says so. Every file a take makes (its MP4s and WAVs, parts included) is noted as it is made
+(`Settings.unfinishedFiles`, `VideoRecording.notedFiles`) and forgotten when the take ends
+whole; a stop that went wrong forgets only those found whole or gone, so what it left cut off
+(the storage full, say) is offered too. Each time the screen comes up, until answered in this
+process, and never while a take is under way (`VideoRecording.underWay`), whose own files are
+noted too, `MainActivity.checkUnfinished` looks at what is noted, off the main thread
+(`TakeRepair.inspect`); Record waits for it. Files whole, gone or not this app's are forgotten;
+those out of reach (a card out, access withdrawn) are kept for another time; if any were left cut
+off, or with nothing in them, a dialog names them, which must be answered (a screen recreated
+under it asks again). **Finish** makes the cut-off ones whole (`Mp4Finish.finish`: an ordinary
+MP4, the same file Stop would have made of what reached the disk; a WAV given its true sizes) and
+removes the empty ones, then tells the gallery; **Leave as it is** forgets them. A file that
+fails to finish stays noted, and plays as it did.
 
 ## Signing
 

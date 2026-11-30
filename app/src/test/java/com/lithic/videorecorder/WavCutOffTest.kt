@@ -99,6 +99,19 @@ class WavCutOffTest {
     }
 
     @Test
+    fun aWavCutOffBeforeItsHeaderWasWholeIsEmpty() {
+        val made = File(tmp.root, "made.wav").apply { writeBytes(ByteArray(0)) }
+        assertEquals(FileState.EMPTY, WavPcmEncoder.inspectCutOff(made))
+        val wav = WavPcmEncoder(spec, file)
+        wav.start()
+        val half = File(tmp.root, "half.wav").apply { writeBytes(file.readBytes().copyOf(30)) }
+        wav.abort()
+        assertEquals(FileState.EMPTY, WavPcmEncoder.inspectCutOff(half))
+        val other = File(tmp.root, "other.wav").apply { writeBytes("OggS".toByteArray() + ByteArray(20)) }
+        assertEquals(FileState.UNKNOWN, WavPcmEncoder.inspectCutOff(other))
+    }
+
+    @Test
     fun aWavCutShortPastTheLimitEndsWhereItWasCut() {
         val wav = WavPcmEncoder(spec, file, riffLimit = 10_000)
         wav.start()

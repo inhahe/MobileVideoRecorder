@@ -223,11 +223,13 @@ class Mp4WriterTest {
     // --- finishing a take cut off -----------------------------------------------------------------
 
     /**
-     * [file], finished, put back as a take cut off would have left it: the fragmented header and
-     * the fragments' indexes typed `moov` and `moof` again, and the index at the end gone (unless
-     * [keepIndex]: cut off while the rest was being turned free). Returns the finished bytes.
+     * [file], finished, put back as a take cut off would have left it; its finished bytes are
+     * returned. With [indexWritten], cut off after the index was appended, while the rest was
+     * being turned free, as stop() and finish() do it: the header first ([headerFreed]), then the
+     * fragments' indexes in order ([moofsFreed] of them). Without, cut off before the index: all
+     * of them still typed moov and moof.
      */
-    private fun unfinish(file: File, keepIndex: Boolean = false, moofsStillTyped: Int = Int.MAX_VALUE): ByteArray {
+    private fun unfinish(file: File, indexWritten: Boolean = false, headerFreed: Boolean = false, moofsFreed: Int = 0): ByteArray {
         val finished = file.readBytes()
         val boxes = topBoxes(file)
         RandomAccessFile(file, "rw").use { f ->
@@ -235,14 +237,24 @@ class Mp4WriterTest {
                 f.seek(b.offset + 4)
                 f.write(t.toByteArray(Charsets.US_ASCII))
             }
-            type(boxes[1], "moov")
-            var moofs = 0
+            if (!headerFreed) type(boxes[1], "moov")
+            var k = 0
             for (i in 2 until boxes.size) {
-                if (boxes[i].type == "free" && boxes.getOrNull(i + 1)?.type == "mdat" && moofs++ < moofsStillTyped) type(boxes[i], "moof")
+                if (boxes[i].type == "free" && boxes.getOrNull(i + 1)?.type == "mdat" && k++ >= moofsFreed) type(boxes[i], "moof")
             }
-            if (!keepIndex) f.setLength(boxes.last().offset)
+            if (!indexWritten) f.setLength(boxes.last().offset)
         }
         return finished
+    }
+
+    /** How many samples the picture's track of [file], finished, has in its index. */
+    private fun pictureSamples(file: File): Int {
+        val bytes = file.readBytes()
+        val moov = topBoxes(file).last()
+        assertEquals("moov", moov.type)
+        val (trakStart, trakEnd) = find(bytes, moov.offset.toInt() + 8, (moov.offset + moov.size).toInt(), "trak")!!
+        val (stsz, _) = find(bytes, trakStart + 8, trakEnd, "mdia", "minf", "stbl", "stsz")!!
+        return ByteBuffer.wrap(bytes, stsz + 16, 4).int
     }
 
     @Test
@@ -259,32 +271,97 @@ class Mp4WriterTest {
 
     @Test
     fun aTakeCutOffWhileItsRestWasTurnedFreeIsFinishedTheSame() {
+        // Cut off with the header and the first fragment's index freed, the rest not yet.
         val file = tmp.newFile("cut-while-freeing.mp4")
         write(file, seconds = 3, finish = true)
-        // The index was written, and two of the fragments' indexes turned free; then it stopped.
-        val stopped = unfinish(file, keepIndex = true, moofsStillTyped = 1)
+        val stopped = unfinish(file, indexWritten = true, headerFreed = true, moofsFreed = 1)
+        assertEquals(FileState.CUT_OFF, Mp4Finish.inspect(file))
         assertEquals(FileState.CUT_OFF, Mp4Finish.finish(file))
         assertArrayEquals(stopped, file.readBytes())
+        // And cut off right after the index was appended, nothing freed yet.
+        val other = tmp.newFile("cut-after-index.mp4")
+        write(other, seconds = 3, finish = true)
+        val alsoStopped = unfinish(other, indexWritten = true)
+        assertEquals(FileState.CUT_OFF, Mp4Finish.finish(other))
+        assertArrayEquals(alsoStopped, other.readBytes())
+    }
+
+    /** One picture sample's size in MP4 form: [frame] makes them all alike. */
+    private val sampleBytes = 4 + 1 + 100
+
+    @Test
+    fun aFragmentCutOffInItsSamplesKeepsThoseThatReachedTheDiskWhole() {
+        // Three fragments of 30 frames; cut off twelve and a half samples into the last.
+        val file = tmp.newFile("cut-mid-samples.mp4")
+        writePicture(file, frames = 90, frameUs = 33_333, key = { it % 30 == 0 }).apply { stop(); release() }
+        unfinish(file)
+        val lastMdat = topBoxes(file).last { it.type == "mdat" }
+        RandomAccessFile(file, "rw").use { it.setLength(lastMdat.offset + 8 + 12L * sampleBytes + sampleBytes / 2) }
+        assertEquals(FileState.CUT_OFF, Mp4Finish.inspect(file))
+        assertEquals(FileState.CUT_OFF, Mp4Finish.finish(file))
+        val after = topBoxes(file)
+        // The last mdat shortened to its twelve whole samples, the index right after them.
+        val mdat = after.last { it.type == "mdat" }
+        assertEquals(lastMdat.offset, mdat.offset)
+        assertEquals(8L + 12 * sampleBytes, mdat.size)
+        assertEquals(mdat.offset + mdat.size, after.last().offset)
+        assertEquals(60 + 12, pictureSamples(file))
+        assertEquals(0, after.count { it.type == "moof" })
+        assertEquals(FileState.FINISHED, Mp4Finish.inspect(file))
     }
 
     @Test
-    fun aTakeCutOffInTheMiddleOfAFragmentKeepsItsWholeFragments() {
-        val file = tmp.newFile("cut-mid-fragment.mp4")
+    fun aFinishingCutOffAfterShorteningTheLastMdatFinishesTheSame() {
+        // Cut off again, after the last mdat was cut to its whole samples but before the index.
+        val file = tmp.newFile("cut-twice.mp4")
+        writePicture(file, frames = 90, frameUs = 33_333, key = { it % 30 == 0 }).apply { stop(); release() }
+        unfinish(file)
+        val lastMdat = topBoxes(file).last { it.type == "mdat" }
+        val end = lastMdat.offset + 8 + 12L * sampleBytes
+        RandomAccessFile(file, "rw").use { f ->
+            f.setLength(end)
+            f.seek(lastMdat.offset)
+            f.writeInt((end - lastMdat.offset).toInt())
+        }
+        assertEquals(FileState.CUT_OFF, Mp4Finish.finish(file))
+        assertEquals(60 + 12, pictureSamples(file))
+        assertEquals(FileState.FINISHED, Mp4Finish.inspect(file))
+    }
+
+    @Test
+    fun aWholeFragmentNotLaidOutAsThisAppWritesLeavesTheFileAlone() {
+        val file = tmp.newFile("strange-fragment.mp4")
         write(file, seconds = 3, finish = true)
         unfinish(file)
-        val boxes = topBoxes(file)
-        val lastMdat = boxes.last { it.type == "mdat" }
-        RandomAccessFile(file, "rw").use { it.setLength(lastMdat.offset + lastMdat.size / 2) } // half written
-        val wholeFragments = boxes.count { it.type == "mdat" } - 1
-        assertEquals(FileState.CUT_OFF, Mp4Finish.finish(file))
-        val after = topBoxes(file)
-        assertEquals("moov", after.last().type)
-        assertEquals(wholeFragments, after.count { it.type == "mdat" })
-        assertEquals(0, after.count { it.type == "moof" })
-        // What was cut away was the half fragment, no more: the index begins where it began.
-        val halfMoof = boxes[boxes.indexOf(lastMdat) - 1]
-        assertEquals(halfMoof.offset, after.last().offset)
-        assertEquals(FileState.FINISHED, Mp4Finish.inspect(file))
+        val firstMoof = topBoxes(file).first { it.type == "moof" }
+        // Its first traf's tfhd no longer counts from the moof (moof, mfhd, traf headers, tfhd's).
+        RandomAccessFile(file, "rw").use { f ->
+            f.seek(firstMoof.offset + 8 + 16 + 8 + 8)
+            f.writeInt(0)
+        }
+        val before = file.readBytes()
+        assertEquals(FileState.UNKNOWN, Mp4Finish.inspect(file))
+        assertEquals(FileState.UNKNOWN, Mp4Finish.finish(file))
+        assertArrayEquals(before, file.readBytes())
+    }
+
+    @Test
+    fun aTakeCutOffBeforeItsHeaderWasWholeIsEmpty() {
+        // Made at Record, nothing in it yet.
+        assertEquals(FileState.EMPTY, Mp4Finish.inspect(tmp.newFile("zero.mp4")))
+        // Its header half written: the moov cut short.
+        val half = tmp.newFile("half-header.mp4")
+        val w = Mp4Writer(half, 0)
+        w.addTrack(video)
+        w.start()
+        w.release()
+        val bytes = half.readBytes()
+        half.writeBytes(bytes.copyOf(bytes.size - 20))
+        assertEquals(FileState.EMPTY, Mp4Finish.inspect(half))
+        // Only the ftyp, whole.
+        val ftyp = tmp.newFile("ftyp-only.mp4")
+        ftyp.writeBytes(bytes.copyOf(topBoxes(half).first().size.toInt()))
+        assertEquals(FileState.EMPTY, Mp4Finish.inspect(ftyp))
     }
 
     @Test

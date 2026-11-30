@@ -65,7 +65,8 @@ videos came out silent while Voice Recorder recorded the same mic fine.
   normally becomes an ordinary MP4 that any editor reads; should the app itself crash, it
   finishes the file that way first. A take cut off any other way plays as it is, but not every
   player can skip around in it, nor every editor open it: the next time you start the app, it
-  offers to finish it into an ordinary MP4, its WAV likewise, changing nothing that was recorded.
+  offers to finish it into an ordinary MP4, its WAV likewise, keeping everything of it that
+  reached the storage.
 - **Long takes:** one file, however long. On an SD card, which may not hold a file of 4 GB, a
   longer take goes on in `<name>_part2.mp4`, `_part3`, ..., each starting on a keyframe, so nothing
   is lost and the parts join cleanly in an editor.

@@ -10,10 +10,14 @@ internal enum class FileState {
     FINISHED,
     /** Cut off: it plays as it is, but isn't whole. Finishing it makes it so. */
     CUT_OFF,
-    /** Cut off before any of the take reached it: nothing in it to keep. */
+    /** Cut off before any of the take reached it whole: nothing in it to keep. */
     EMPTY,
-    /** Not a file this app wrote, or damaged past what this mends: left alone. */
+    /** Read, but not laid out as this app writes, or damaged past what this mends: left alone. */
     UNKNOWN,
+    /** Can't be read now (its card out, the access to it withdrawn): to be looked at again later. */
+    UNREACHABLE,
+    /** Not there, on storage that is: deleted. */
+    GONE,
 }
 
 /**
@@ -41,49 +45,50 @@ internal class SampleIndex {
  *
  * Only this app's own layout is read: `ftyp`, the fragmented `moov` (version 1 headers, `mvex`),
  * then `moof`+`mdat` pairs whose `tfhd` counts from the `moof` and whose `trun`s give every
- * sample's duration, size and flags. Anything else is [FileState.UNKNOWN] and left alone.
+ * sample's duration, size and flags, and at the end, once finished, the whole index. A box that
+ * runs past the end of the file is where the take was cut off; anything else out of place,
+ * whole, is [FileState.UNKNOWN], and the file is left alone.
  */
 internal object Mp4Finish {
 
-    /** What [file] is: see [FileState]. Never throws: what can't be read is [FileState.UNKNOWN]. */
+    /**
+     * What [file] is: see [FileState]. Never throws: a file that can't be opened or read is
+     * [FileState.UNREACHABLE]. Reads every fragment's index, without keeping the samples'.
+     */
     fun inspect(file: File): FileState = try {
-        RandomAccessFile(file, "r").use { layout(it).state }
-    } catch (_: Exception) {
+        RandomAccessFile(file, "r").use { layout(it, index = false).state }
+    } catch (_: IOException) {
+        FileState.UNREACHABLE
+    } catch (_: IllegalArgumentException) {
         FileState.UNKNOWN
     }
 
     /**
      * Makes the cut-off take in [file] an ordinary MP4, in the order [Mp4Writer.stop] does it, so
-     * that it can be cut off again at any step and finished later: what follows the last whole
-     * fragment is cut away (a fragment half written when the take was cut off), the index is
-     * appended, then the fragmented header and the fragments' indexes turned `free`, each step
-     * pushed to the disk before the next. Returns what it found the file to be before: only a
-     * [FileState.CUT_OFF] file is changed. Throws [IOException] if writing fails.
+     * that it can be cut off again at any step and finished later. What the take got whole is
+     * kept, to the last whole sample: a fragment cut off within its samples keeps those that
+     * reached the disk whole, its `mdat` shortened to them; only a sample half written, and what
+     * follows it, is cut away. Then the index is appended, and the fragmented header and the
+     * fragments' indexes turned `free`, each step pushed to the disk before the next. Returns
+     * what it found the file to be: only a [FileState.CUT_OFF] file is changed. Throws
+     * [IOException] if reading or writing fails.
      */
     fun finish(file: File): FileState {
         RandomAccessFile(file, "rw").use { f ->
             val l = try {
-                layout(f)
+                layout(f, index = true)
             } catch (_: IllegalArgumentException) {
                 return FileState.UNKNOWN
             }
             if (l.state != FileState.CUT_OFF) return l.state
             if (l.finalMoov == null) {
-                val indexes = l.trackIds.associateWith { SampleIndex() }
-                for (fragment in l.fragments) for (run in fragment.runs) {
-                    val index = indexes[run.trackId] ?: throw IllegalStateException("a fragment of track ${run.trackId}, which the file hasn't")
-                    if (index.firstTicks < 0) index.firstTicks = run.baseTicks
-                    index.chunkOffsets.add(run.dataOffset)
-                    index.chunkCounts.add(run.sizes.size)
-                    for (i in run.sizes.indices) {
-                        index.sizes.add(run.sizes[i])
-                        index.durations.add(run.durations[i])
-                        if (run.sync[i]) index.syncSamples.add(index.sizes.size)
-                    }
+                val moov = finalMoov(l.initialMoov, l.indexes)
+                f.setLength(l.keptEnd)
+                l.partialMdat?.let { mdat ->
+                    f.seek(mdat)
+                    f.writeInt((l.keptEnd - mdat).toInt()) // its whole samples, no more
                 }
-                val moov = finalMoov(l.initialMoov, indexes)
-                f.setLength(l.fragmentsEnd)
-                f.seek(l.fragmentsEnd)
+                f.seek(l.keptEnd)
                 f.write(moov.array, 0, moov.size)
                 f.fd.sync()
             }
@@ -177,123 +182,211 @@ internal object Mp4Finish {
         }
     }
 
-    /** One `trun`: [trackId]'s samples in a fragment, from [dataOffset] in the file. */
-    private class Run(val trackId: Int, val baseTicks: Long, val dataOffset: Long, val durations: IntArray, val sizes: IntArray, val sync: BooleanArray)
-
-    private class Fragment(val runs: List<Run>)
-
-    /** What a file holds, as far as it is whole. */
+    /** What a file holds, as far as it reached the disk whole. */
     private class Layout(
         val state: FileState,
-        val initialOffset: Long,
-        val initialMoov: ByteArray,
-        val trackIds: List<Int>,
-        val fragments: List<Fragment>,
-        /** Where the last whole fragment ends: what follows it is cut away. */
-        val fragmentsEnd: Long,
+        val initialOffset: Long = 0,
+        val initialMoov: ByteArray = ByteArray(0),
+        /** Each track's index, by its id, read out of the fragments (when asked for). */
+        val indexes: Map<Int, SampleIndex> = emptyMap(),
+        /** Where what the take got whole ends: what follows is cut away. */
+        val keptEnd: Long = 0,
+        /** The `mdat` of a fragment cut off within its samples, to be shortened to [keptEnd]. */
+        val partialMdat: Long? = null,
         /** The `moof` boxes still typed so, to be turned `free`. */
-        val moofs: List<Long>,
+        val moofs: List<Long> = emptyList(),
         /** The index at the end, if it was written whole. */
-        val finalMoov: Long?,
+        val finalMoov: Long? = null,
     )
 
-    /** Reads [f]'s top-level boxes as far as they are whole. Throws [IllegalArgumentException] if it isn't this app's. */
-    private fun layout(f: RandomAccessFile): Layout {
+    /**
+     * Reads [f]'s boxes as far as they are whole, and each fragment's index, into the tracks'
+     * indexes if [index]. A file the take never got its header into is [FileState.EMPTY]; one
+     * laid out otherwise than this app writes, [FileState.UNKNOWN].
+     */
+    private fun layout(f: RandomAccessFile, index: Boolean): Layout {
         val length = f.length()
         class Top(val offset: Long, val type: String, val size: Long)
         val tops = ArrayList<Top>()
+        // The box running past the end of the file, if one does: where the take was cut off.
+        var cut: Top? = null
         var at = 0L
         val head = ByteArray(8)
         while (at + 8 <= length) {
             f.seek(at)
             f.readFully(head)
             val size = BoxAt.u32(head, 0)
-            if (size < 8 || at + size > length) break // half written: the file is whole up to here
-            tops.add(Top(at, String(head, 4, 4, Charsets.US_ASCII), size))
+            val type = String(head, 4, 4, Charsets.US_ASCII)
+            if (size < 8) return Layout(FileState.UNKNOWN) // this app writes no such box
+            if (at + size > length) {
+                cut = Top(at, type, size)
+                break
+            }
+            tops.add(Top(at, type, size))
             at += size
         }
-        require(tops.size >= 2 && tops[0].type == "ftyp") { "no ftyp" }
         fun read(t: Top): ByteArray {
-            require(t.size <= MAX_HEADER_BYTES) { "a ${t.type} of ${t.size} bytes" }
+            if (t.size > MAX_HEADER_BYTES) throw IllegalArgumentException("a ${t.type} of ${t.size} bytes")
             val bytes = ByteArray(t.size.toInt())
             f.seek(t.offset)
             f.readFully(bytes)
             return bytes
         }
-        // The fragmented header, still a moov, or turned free once the index was written.
+        // The header: ftyp, then the fragmented moov (turned free once the index was written).
+        // A file cut off before them both reached the disk holds nothing of the take.
+        val first = tops.firstOrNull() ?: cut
+        if (first != null && first.type != "ftyp") return Layout(FileState.UNKNOWN)
+        if (tops.size < 2) {
+            val second = tops.getOrNull(1) ?: cut.takeIf { tops.size == 1 }
+            return Layout(if (second == null || second.type == "moov") FileState.EMPTY else FileState.UNKNOWN)
+        }
         val initialTop = tops[1]
-        require(initialTop.type == "moov" || initialTop.type == "free") { "no moov after ftyp" }
+        if (initialTop.type != "moov" && initialTop.type != "free") return Layout(FileState.UNKNOWN)
         val initialMoov = read(initialTop).also { System.arraycopy("moov".toByteArray(Charsets.US_ASCII), 0, it, 4, 4) }
-        val initial = BoxAt.whole(initialMoov)
-        require(initial.children().any { it.type == "mvex" }) { "not fragmented" }
-        val trackIds = initial.children().filter { it.type == "trak" }.map { it.child("tkhd").u32(TKHD_TRACK_ID).toInt() }
+        val tracks: Map<Int, Boolean> = try {
+            val initial = BoxAt.whole(initialMoov)
+            if (initial.children().none { it.type == "mvex" }) return Layout(FileState.UNKNOWN)
+            initial.children().filter { it.type == "trak" }.associate { trak ->
+                trak.child("tkhd").u32(TKHD_TRACK_ID).toInt() to (trak.child("mdia").child("hdlr").fourcc(HDLR_TYPE) == "vide")
+            }
+        } catch (_: IllegalArgumentException) {
+            return Layout(FileState.UNKNOWN)
+        }
+        val indexes = tracks.keys.associateWith { SampleIndex() }
 
-        val fragments = ArrayList<Fragment>()
+        // The index written whole, last: the fragments' own indexes matter no more (the last may
+        // list samples a finishing cut away), only which of them are still typed moof.
+        val lastTop = tops.last()
+        if (tops.size > 2 && lastTop.type == "moov") {
+            val moov = try { BoxAt.whole(read(lastTop)).children() } catch (_: IllegalArgumentException) { return Layout(FileState.UNKNOWN) }
+            if (moov.any { it.type == "mvex" } || moov.none { it.type == "trak" }) return Layout(FileState.UNKNOWN)
+            val typedMoof = ArrayList<Long>()
+            for (k in 2 until tops.size - 1 step 2) {
+                val t = tops[k]
+                if ((t.type != "moof" && t.type != "free") || tops[k + 1].type != "mdat") return Layout(FileState.UNKNOWN)
+                if (t.type == "moof") typedMoof.add(t.offset)
+            }
+            if ((tops.size - 3) % 2 != 0) return Layout(FileState.UNKNOWN)
+            val state = if (initialTop.type == "free" && typedMoof.isEmpty()) FileState.FINISHED else FileState.CUT_OFF
+            return Layout(state, initialTop.offset, initialMoov, moofs = typedMoof, finalMoov = lastTop.offset)
+        }
+
         val moofs = ArrayList<Long>()
-        var fragmentsEnd = initialTop.offset + initialTop.size
-        var finalMoov: Long? = null
+        var samples = 0L
+        var keptEnd = initialTop.offset + initialTop.size
+        var partialMdat: Long? = null
         var i = 2
         while (i < tops.size) {
             val t = tops[i]
-            if (t.type == "moov" && i == tops.size - 1) {
-                // The index, if it is one: the whole take's (no mvex), written last.
-                val moov = BoxAt.whole(read(t))
-                if (moov.children().none { it.type == "mvex" } && moov.children().any { it.type == "trak" }) finalMoov = t.offset
+            val last = i == tops.size - 1
+            if (t.type != "moof" && t.type != "free") return Layout(FileState.UNKNOWN)
+            val mdat = tops.getOrNull(i + 1)
+            val moof = BoxAt.whole(read(t))
+            val (dataStart, dataEnd, mdatOffset) = when {
+                mdat != null && mdat.type == "mdat" -> Triple(mdat.offset + 8, mdat.offset + mdat.size, mdat.offset)
+                // Cut off within this fragment's samples: those whole are kept.
+                last && cut?.type == "mdat" && cut.offset == t.offset + t.size -> Triple(cut.offset + 8, length, cut.offset)
+                // Cut off before its samples began: nothing of it to keep.
+                last -> break
+                else -> return Layout(FileState.UNKNOWN)
+            }
+            // The last fragment may be shorter than its moof says: cut off, then its mdat
+            // shortened by a finishing that was cut off in its turn.
+            val lenient = mdat == null || (i + 1 == tops.size - 1 && cut == null)
+            val fragment = fragmentOf(moof, t.offset, dataStart, dataEnd, lenient, tracks) ?: return Layout(FileState.UNKNOWN)
+            if (index) fragment.addTo(indexes)
+            samples += fragment.samples
+            if (t.type == "moof") moofs.add(t.offset)
+            if (mdat == null || fragment.end < dataEnd) {
+                // Short of its mdat: the last fragment, cut off; any other isn't as this app writes.
+                if (!lenient) return Layout(FileState.UNKNOWN)
+                if (fragment.samples == 0L) break // none whole: cut at the moof, as if never begun
+                keptEnd = fragment.end
+                partialMdat = mdatOffset
                 break
             }
-            val mdat = tops.getOrNull(i + 1)
-            if ((t.type != "moof" && t.type != "free") || mdat?.type != "mdat") break
-            val moofBytes = read(t)
-            val fragment = fragmentOf(BoxAt.whole(moofBytes), t.offset, mdat.offset + 8, mdat.offset + mdat.size) ?: break
-            fragments.add(fragment)
-            if (t.type == "moof") moofs.add(t.offset)
-            fragmentsEnd = mdat.offset + mdat.size
+            keptEnd = dataEnd
             i += 2
         }
-        val state = when {
-            finalMoov != null -> if (initialTop.type == "free" && moofs.isEmpty()) FileState.FINISHED else FileState.CUT_OFF
-            fragments.isEmpty() -> FileState.EMPTY
-            else -> FileState.CUT_OFF
+        val state = if (samples == 0L) FileState.EMPTY else FileState.CUT_OFF
+        // A moof whose samples are all cut away is cut away with them: not to be turned free.
+        val keptMoofs = moofs.filter { it < keptEnd }
+        return Layout(state, initialTop.offset, initialMoov, indexes, keptEnd, partialMdat, keptMoofs)
+    }
+
+    /** One fragment's samples, as read out of its moof: per run, ready to add to the tracks' indexes. */
+    private class Fragment(private val runs: List<Run>, val samples: Long, /** Where its last whole sample ends. */ val end: Long) {
+        class Run(val trackId: Int, val video: Boolean, val baseTicks: Long, val dataOffset: Long, val durations: IntArray, val sizes: IntArray, val sync: BooleanArray)
+
+        fun addTo(indexes: Map<Int, SampleIndex>) {
+            for (run in runs) {
+                if (run.sizes.isEmpty()) continue
+                val index = indexes.getValue(run.trackId)
+                if (index.firstTicks < 0) index.firstTicks = run.baseTicks
+                index.chunkOffsets.add(run.dataOffset)
+                index.chunkCounts.add(run.sizes.size)
+                for (k in run.sizes.indices) {
+                    index.sizes.add(run.sizes[k])
+                    index.durations.add(run.durations[k])
+                    if (!run.video || run.sync[k]) index.syncSamples.add(index.sizes.size)
+                }
+            }
         }
-        return Layout(state, initialTop.offset, initialMoov, trackIds, fragments, fragmentsEnd, moofs, finalMoov)
     }
 
     /**
-     * The fragment whose `moof` is [moof] (at [offset] in the file; its type may say `free`, if it
-     * was turned so), its samples in the `mdat` payload from [dataStart] to [dataEnd]; null if it
-     * isn't one of this app's, or its samples aren't all there.
+     * The fragment whose `moof` is [moof] (at [offset] in the file; typed `free`, maybe, if it was
+     * turned so), its samples in the `mdat` payload from [dataStart] to [dataEnd]; null if it isn't
+     * one of this app's tracks' ([tracks]: each id, and whether it is the picture), or its samples
+     * aren't where its moof says. If [lenient] (the last fragment, cut off), samples past
+     * [dataEnd] are dropped instead, with every later one.
      */
-    private fun fragmentOf(moof: BoxAt, offset: Long, dataStart: Long, dataEnd: Long): Fragment? {
-        val children = moof.children()
+    private fun fragmentOf(moof: BoxAt, offset: Long, dataStart: Long, dataEnd: Long, lenient: Boolean, tracks: Map<Int, Boolean>): Fragment? {
+        val children = try { moof.children() } catch (_: IllegalArgumentException) { return null }
         if (children.firstOrNull()?.type != "mfhd") return null
-        val runs = ArrayList<Run>()
-        for (traf in children.filter { it.type == "traf" }) {
-            val tfhd = traf.childOrNull("tfhd") ?: return null
-            if (tfhd.u32(8) and TFHD_DEFAULT_BASE_IS_MOOF.toLong() == 0L) return null
-            val trackId = tfhd.u32(12).toInt()
-            val tfdt = traf.childOrNull("tfdt") ?: return null
-            if (tfdt.version != 1) return null
-            val baseTicks = tfdt.u64(12)
-            for (trun in traf.children().filter { it.type == "trun" }) {
-                if (trun.u32(8) and 0xFFFFFFL != TRUN_FLAGS.toLong()) return null
-                val count = trun.u32(12).toInt()
-                if (count < 0 || trun.size < 20 + 12L * count) return null
-                val dataOffset = offset + trun.s32(16)
-                val durations = IntArray(count)
-                val sizes = IntArray(count)
-                val sync = BooleanArray(count)
-                var end = dataOffset
-                for (k in 0 until count) {
-                    durations[k] = trun.u32(20 + 12 * k).toInt()
-                    sizes[k] = trun.u32(24 + 12 * k).toInt()
-                    sync[k] = trun.u32(28 + 12 * k) and SAMPLE_IS_NON_SYNC == 0L
-                    end += sizes[k].toLong() and 0xFFFFFFFFL
+        val runs = ArrayList<Fragment.Run>()
+        var samples = 0L
+        var end = dataStart
+        var dropping = false
+        try {
+            for (traf in children.filter { it.type == "traf" }) {
+                val tfhd = traf.childOrNull("tfhd") ?: return null
+                if (tfhd.u32(8) and TFHD_DEFAULT_BASE_IS_MOOF.toLong() == 0L) return null
+                val trackId = tfhd.u32(12).toInt()
+                val video = tracks[trackId] ?: return null
+                val tfdt = traf.childOrNull("tfdt") ?: return null
+                if (tfdt.version != 1) return null
+                val baseTicks = tfdt.u64(12)
+                for (trun in traf.children().filter { it.type == "trun" }) {
+                    if (trun.u32(8) and 0xFFFFFFL != TRUN_FLAGS.toLong()) return null
+                    val count = trun.u32(12)
+                    if (trun.size < 20 + 12L * count) return null
+                    val dataOffset = offset + trun.s32(16)
+                    if (dataOffset < dataStart) return null
+                    var kept = 0
+                    var at = dataOffset
+                    while (kept < count && !dropping) {
+                        val size = trun.u32(24 + 12 * kept)
+                        if (at + size > dataEnd) {
+                            if (!lenient) return null
+                            dropping = true
+                            break
+                        }
+                        at += size
+                        kept++
+                    }
+                    val durations = IntArray(kept) { k -> trun.u32(20 + 12 * k).toInt() }
+                    val sizes = IntArray(kept) { k -> trun.u32(24 + 12 * k).toInt() }
+                    val sync = BooleanArray(kept) { k -> trun.u32(28 + 12 * k) and SAMPLE_IS_NON_SYNC == 0L }
+                    runs.add(Fragment.Run(trackId, video, baseTicks, dataOffset, durations, sizes, sync))
+                    samples += kept
+                    if (kept > 0) end = maxOf(end, at)
                 }
-                if (dataOffset < dataStart || end > dataEnd) return null
-                runs.add(Run(trackId, baseTicks, dataOffset, durations, sizes, sync))
             }
+        } catch (_: IllegalArgumentException) {
+            return null
         }
-        return Fragment(runs)
+        return Fragment(runs, samples, end)
     }
 
     /** Turns the box at [offset] into a `free` box, which readers skip. */

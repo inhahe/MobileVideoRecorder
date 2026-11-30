@@ -114,10 +114,6 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
         settings = Settings(this)
         VideoRecording.guardAgainstCrashes()
-        if (!unfinishedChecked) {
-            unfinishedChecked = true
-            checkUnfinished()
-        }
         camera = CameraController(this) { message, closed -> runOnUiThread { onCameraError(message, closed) } }
 
         binding.spectrumView.source = { out -> (recording != null || monitor != null) && analyzer.takeBandsInto(out) }
@@ -190,6 +186,7 @@ class MainActivity : AppCompatActivity() {
             storageOffered = false
         }
         if (binding.preview.isAvailable) openCamera()
+        checkUnfinished()
     }
 
     override fun onResume() {
@@ -220,6 +217,9 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         // Not leaked across a recreation: the new screen's advanceSetup() raises it again.
         setupDialog?.dismiss()
+        // Not answered, so the new screen's checkUnfinished() asks again.
+        cutOffDialog?.dismiss()
+        cutOffDialog = null
         super.onDestroy()
         thread(name = "camera-release") { camera.release() }
         // What is queued (the last monitor let go of) still runs; then its thread ends.
@@ -490,6 +490,11 @@ class MainActivity : AppCompatActivity() {
     // --- recording --------------------------------------------------------------
 
     private fun onRecordPressed() {
+        if (checkingUnfinished) {
+            // It may be looking at the very name the take would get.
+            Toast.makeText(this, R.string.cut_off_checking, Toast.LENGTH_SHORT).show()
+            return
+        }
         if (stopping) return
         if (recording != null) {
             stopRecording()
@@ -558,7 +563,7 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (t: Throwable) {
             // A take that didn't start has deleted what it made.
-            made?.let { settings.forgetUnfinished(it.madeFiles) }
+            made?.let { settings.forgetUnfinished(it.notedFiles) }
             Toast.makeText(this, getString(R.string.start_failed, t.message ?: t.toString()), Toast.LENGTH_LONG).show()
             refreshUi() // the level meter listens again
             return
@@ -600,8 +605,7 @@ class MainActivity : AppCompatActivity() {
         refreshUi()
         thread(name = "stop-recording") {
             val report = rec.stop()
-            // Ended: its files are whole (or gone), nothing to finish on the next start.
-            settings.forgetUnfinished(rec.madeFiles)
+            forgetEnded(rec, report)
             runOnUiThread {
                 recording = null
                 stopping = false
@@ -723,27 +727,64 @@ class MainActivity : AppCompatActivity() {
 
     // --- takes cut off ----------------------------------------------------------
 
+    /** The question [offerToFinish] put, while it waits for an answer. */
+    private var cutOffDialog: AlertDialog? = null
+
+    /** Whether volume [file] is on is in and readable: if so, a file not there is gone. */
+    private fun volumeMounted(file: File): Boolean = try {
+        Environment.getExternalStorageState(file).let { it == Environment.MEDIA_MOUNTED || it == Environment.MEDIA_MOUNTED_READ_ONLY }
+    } catch (_: IllegalArgumentException) {
+        true // not on shared storage: the app's own, always there
+    }
+
     /**
-     * Looks at the files of takes the app died during ([Settings.unfinishedFiles]), off the main
-     * thread: if any were left cut off, or with nothing in them, asks whether to finish them
-     * ([offerToFinish]); the rest, whole or gone, are forgotten. Once a process, from its first
-     * screen: no take can be under way then.
+     * After a take: its files are forgotten ([Settings.unfinishedFiles]) if it ended whole; if
+     * something went wrong ending it, only those found whole or gone, so that the next screen
+     * offers to finish what a failed stop left cut off (the storage full, say).
+     */
+    private fun forgetEnded(rec: VideoRecording, report: VideoRecording.Report) {
+        val files = rec.notedFiles
+        if (report.error == null && report.wavError == null) {
+            settings.forgetUnfinished(files)
+            return
+        }
+        val states = files.associateWith { TakeRepair.inspect(it, ::volumeMounted) }
+        settings.forgetUnfinished(files.filter { states[it] == FileState.FINISHED || states[it] == FileState.GONE })
+        if (states.values.any { it == FileState.CUT_OFF || it == FileState.EMPTY }) unfinishedAnswered = false
+    }
+
+    /**
+     * Looks at the files of takes the app died during, or whose stop failed
+     * ([Settings.unfinishedFiles]), off the main thread: if any were left cut off, or with
+     * nothing in them, asks whether to finish them ([offerToFinish]); those whole, gone or not
+     * this app's are forgotten, and those out of reach (a card out) kept for another time. Each
+     * time the screen comes up, until answered; never while a take is under way, whose own files
+     * are noted too, and Record waits for it ([checkingUnfinished]).
      */
     private fun checkUnfinished() {
+        if (unfinishedAnswered || checkingUnfinished || cutOffDialog != null) return
+        if (VideoRecording.underWay || recording != null || stopping) return
         val files = settings.unfinishedFiles.map { File(it) }
-        if (files.isEmpty()) return
+        if (files.isEmpty()) {
+            unfinishedAnswered = true
+            return
+        }
+        checkingUnfinished = true
         thread(name = "unfinished-check") {
-            val states = files.associateWith { TakeRepair.inspect(it) }
+            val states = files.associateWith { TakeRepair.inspect(it, ::volumeMounted) }
             val toFinish = files.filter { states[it] == FileState.CUT_OFF || states[it] == FileState.EMPTY }
-            settings.forgetUnfinished(files - toFinish.toSet())
-            if (toFinish.isNotEmpty()) runOnUiThread { offerToFinish(toFinish, states) }
+            settings.forgetUnfinished(files.filter { states[it] == FileState.FINISHED || states[it] == FileState.GONE || states[it] == FileState.UNKNOWN })
+            runOnUiThread {
+                checkingUnfinished = false
+                if (toFinish.isEmpty()) unfinishedAnswered = true else offerToFinish(toFinish, states)
+            }
         }
     }
 
     /**
      * Asks whether to finish [files], what [checkUnfinished] found cut off or empty ([states]):
      * Finish makes the cut-off ones whole and removes the empty ones; Leave forgets them, as they
-     * are; a dismissal asks again on the next start.
+     * are. It must be answered: a screen recreated under it asks again.
      */
     private fun offerToFinish(files: List<File>, states: Map<File, FileState>) {
         if (isFinishing || isDestroyed) return
@@ -753,12 +794,24 @@ class MainActivity : AppCompatActivity() {
             cut.takeIf { it.isNotEmpty() }?.let { getString(R.string.cut_off_message, it.joinToString(", ") { f -> f.name }) },
             empty.takeIf { it.isNotEmpty() }?.let { getString(R.string.cut_off_empty, it.joinToString(", ") { f -> f.name }) },
         ).joinToString("\n\n")
-        AlertDialog.Builder(this)
+        cutOffDialog = AlertDialog.Builder(this)
             .setTitle(if (cut.isNotEmpty()) R.string.cut_off_title else R.string.cut_off_empty_title)
             .setMessage(message)
-            .setPositiveButton(if (cut.isNotEmpty()) R.string.cut_off_finish else R.string.cut_off_remove) { _, _ -> finishCutOff(files) }
-            .setNegativeButton(R.string.cut_off_leave) { _, _ -> settings.forgetUnfinished(files) }
+            .setCancelable(false)
+            .setPositiveButton(if (cut.isNotEmpty()) R.string.cut_off_finish else R.string.cut_off_remove) { _, _ ->
+                answered()
+                finishCutOff(files)
+            }
+            .setNegativeButton(R.string.cut_off_leave) { _, _ ->
+                answered()
+                settings.forgetUnfinished(files)
+            }
             .show()
+    }
+
+    private fun answered() {
+        unfinishedAnswered = true
+        cutOffDialog = null
     }
 
     /** Finishes [files] ([TakeRepair.finish]) off the main thread, and says how it went. */
@@ -1114,8 +1167,15 @@ class MainActivity : AppCompatActivity() {
     private fun unreachable(e: RuntimeException) = e is ActivityNotFoundException || e is SecurityException
 
     companion object {
-        /** Whether this process has looked for takes cut off ([checkUnfinished]): once, at its start. */
-        private var unfinishedChecked = false
+        /**
+         * Whether the takes cut off have been seen to in this process ([checkUnfinished]): none
+         * found, or the question answered. A stop that fails makes it false again.
+         */
+        @Volatile
+        private var unfinishedAnswered = false
+
+        /** Whether [checkUnfinished] is looking at the files now: Record waits for it. */
+        private var checkingUnfinished = false
 
         private const val TICK_MS = 200L
         /** How soon to listen again after the input failed under the meter, at first; and at the latest. */
