@@ -37,6 +37,8 @@ import com.google.android.material.snackbar.Snackbar
 import com.lithic.videorecorder.databinding.ActivityMainBinding
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
@@ -216,6 +218,8 @@ class MainActivity : AppCompatActivity() {
         setupDialog?.dismiss()
         super.onDestroy()
         thread(name = "camera-release") { camera.release() }
+        // What is queued (the last monitor let go of) still runs; then its thread ends.
+        monitorWork.shutdown()
     }
 
     // --- camera -----------------------------------------------------------------
@@ -498,15 +502,15 @@ class MainActivity : AppCompatActivity() {
             openCamera()
             return
         }
+        val setup = captureSetup()
         // The chosen input must be there: never record from the phone's mic in its place.
-        val key = settings.inputDeviceKey
-        val input = when (val resolved = InputDevices.resolve(this, key)) {
+        val input = when (val resolved = setup.input) {
             is InputDevices.Resolved.Device -> resolved.info
             InputDevices.Resolved.Automatic -> null
             InputDevices.Resolved.Unavailable -> {
                 AlertDialog.Builder(this)
                     .setTitle(R.string.input_missing_title)
-                    .setMessage(getString(R.string.input_missing_message, InputDevices.labelFromKey(key)))
+                    .setMessage(getString(R.string.input_missing_message, InputDevices.labelFromKey(settings.inputDeviceKey)))
                     .setPositiveButton(R.string.choose_input) { _, _ -> showInputPicker() }
                     .setNegativeButton(R.string.cancel, null)
                     .show()
@@ -524,15 +528,16 @@ class MainActivity : AppCompatActivity() {
         val base = shownBaseName ?: settings.startingBaseName()
         val (file, wavFile) = nextFiles(dir, base)
         wavFile?.parentFile?.mkdirs()
-        val audioSource = CaptureSource.androidSource(settings.captureSource, CaptureSource.unprocessedSupported(this))
+        val audioSource = setup.source
         // The way the controls stand: what the user sees, by the same rule, the phone flat on a
         // table (filming something on it) taken as held the way it last was.
         val hint = AvTiming.orientationHint(f.camera.sensorOrientation, buttonTurn, f.camera.frontFacing)
-        val spec = settings.audioSpec()
+        val spec = setup.spec
         // A priming measurement's codecs must be gone before the take's start.
         AacPrimingStore.cancelRunning(waitMs = PRIMING_CANCEL_MS)
         // The input is the take's now: some take one reader at a time.
         stopMonitor()
+        awaitMonitorStopped()
         val rec = try {
             VideoRecording(
                 camera, f, spec, file, wavFile, analyzer, settings.gainDb, input, audioSource, hint,
@@ -706,14 +711,35 @@ class MainActivity : AppCompatActivity() {
 
     // --- the level before recording ---------------------------------------------
 
+    /** What a take records with, and the meter listens with, as the settings are now. */
+    private class CaptureSetup(val spec: AudioFormatSpec, val source: Int, val input: InputDevices.Resolved)
+
+    /** The settings' [CaptureSetup] now: worked out in one place, so the meter hears what the take will. */
+    private fun captureSetup() = CaptureSetup(
+        settings.audioSpec(),
+        CaptureSource.androidSource(settings.captureSource, CaptureSource.unprocessedSupported(this)),
+        InputDevices.resolve(this, settings.inputDeviceKey),
+    )
+
     /** Listening to the input before a take, for the meter and the clip lights (nothing kept); null when not. */
     private var monitor: InputReader? = null
 
-    /** Listens again after the input failed under [monitor] (audio restarted, say). */
-    private val listenAgain = Runnable { refreshMonitor() }
-
     /** What [monitor] listens with: it starts afresh when this changes. */
     private var monitorKey: String? = null
+
+    /**
+     * Where monitors are opened, started, stopped and let go of: off the main thread (an
+     * `AudioRecord` takes a moment to make, longer from a USB input, and stopping one waits for
+     * its thread), one at a time, in order, so each lets go of the input before the next, or a
+     * take, takes it.
+     */
+    private val monitorWork = Executors.newSingleThreadExecutor { r -> Thread(r, "level-monitor-control") }
+
+    /** Listens again after the input failed under [monitor] (audio restarted, say), or wouldn't open. */
+    private val listenAgain = Runnable { refreshMonitor() }
+
+    /** How long until [listenAgain]: doubling while the input keeps failing, back to the least once it gives sound. */
+    private var listenAgainMs = MONITOR_RETRY_MS
 
     /**
      * Listens to the input while the screen is up and no take is recording (if the level is to be
@@ -724,50 +750,71 @@ class MainActivity : AppCompatActivity() {
     private fun refreshMonitor() {
         val wanted = recording == null && !stopping && settings.monitorLevel && PermissionUtil.hasMicPermission(this) &&
             lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
-        val input = if (wanted) InputDevices.resolve(this, settings.inputDeviceKey) else null
-        if (input == null || input == InputDevices.Resolved.Unavailable) {
+        val setup = if (wanted) captureSetup() else null
+        if (setup == null || setup.input == InputDevices.Resolved.Unavailable) {
             stopMonitor()
             return
         }
-        val spec = settings.audioSpec()
-        val source = CaptureSource.androidSource(settings.captureSource, CaptureSource.unprocessedSupported(this))
-        val device = (input as? InputDevices.Resolved.Device)?.info
-        val key = "${spec.sampleRate}:${spec.channels}:$source:${device?.id}"
+        val device = (setup.input as? InputDevices.Resolved.Device)?.info
+        val key = "${setup.spec.sampleRate}:${setup.spec.channels}:${setup.source}:${device?.id}"
         if (monitor != null && key == monitorKey) return
         stopMonitor()
-        val m = InputReader(spec, device, source, analyzer, settings.gainDb, threadName = "level-monitor")
+        val m = InputReader(setup.spec, device, setup.source, analyzer, settings.gainDb, threadName = "level-monitor")
         m.onRoutingChanged = { if (monitor === m) refreshRouting() }
-        try {
-            m.open()
-            m.start(onFailed = {
-                // The input died under it (audio restarted, a mic gone): listen afresh in a
-                // moment, rather than leave the meter still for the rest of the visit.
-                runOnUiThread {
-                    if (monitor === m) {
-                        stopMonitor()
-                        handler.removeCallbacks(listenAgain)
-                        handler.postDelayed(listenAgain, MONITOR_RETRY_MS)
-                    }
-                }
-            })
-        } catch (_: Throwable) {
-            // Can't be listened to now: the next refresh tries again.
-            m.release()
-            return
-        }
         monitor = m
         monitorKey = key
         binding.spectrumView.setActive(true)
+        // The input died under it (audio restarted, a mic gone) or wouldn't open (still coming
+        // back): listen afresh in a while, rather than leave the meter still for the visit.
+        val failed = { runOnUiThread { if (monitor === m) listenAgainLater() } }
+        monitorWork.execute {
+            try {
+                m.open()
+                var heard = false
+                m.start(
+                    deliver = { _, _, _ ->
+                        if (!heard) {
+                            heard = true
+                            runOnUiThread { if (monitor === m) listenAgainMs = MONITOR_RETRY_MS }
+                        }
+                    },
+                    onFailed = failed,
+                )
+            } catch (_: Throwable) {
+                m.release()
+                failed()
+            }
+        }
     }
 
+    /** The input failed under [monitor], or wouldn't open: stop it, and listen again in a while. */
+    private fun listenAgainLater() {
+        stopMonitor()
+        handler.removeCallbacks(listenAgain)
+        handler.postDelayed(listenAgain, listenAgainMs)
+        listenAgainMs = minOf(listenAgainMs * 2, MONITOR_RETRY_MAX_MS)
+    }
+
+    /** Stops [monitor]: at once on the screen, its input let go of in the background ([awaitMonitorStopped]). */
     private fun stopMonitor() {
         val m = monitor ?: return
         monitor = null
         monitorKey = null
-        m.stop()
-        m.release()
+        monitorWork.execute {
+            m.stop()
+            m.release()
+        }
         if (recording == null) binding.spectrumView.setActive(false)
         refreshRouting()
+    }
+
+    /** Waits, a moment at most, for every monitor stopped to have let go of the input: a take is to have it. */
+    private fun awaitMonitorStopped() {
+        try {
+            monitorWork.submit {}.get(MONITOR_STOP_WAIT_MS, TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {
+            // Still letting go: the take's own start says whether it can have the input.
+        }
     }
 
     private fun refreshUi() {
@@ -994,8 +1041,11 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TICK_MS = 200L
-        /** How soon to listen again after the input failed under the meter. */
+        /** How soon to listen again after the input failed under the meter, at first; and at the latest. */
         private const val MONITOR_RETRY_MS = 1000L
+        private const val MONITOR_RETRY_MAX_MS = 16_000L
+        /** How long Record waits for the meter to let go of the input. */
+        private const val MONITOR_STOP_WAIT_MS = 1000L
         /** How long the controls take to turn with the phone. */
         private const val TURN_MS = 250L
         /** How faint a control is drawn while it can't be used (Material's disabled opacity). */

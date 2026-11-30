@@ -18,7 +18,8 @@ import kotlin.concurrent.thread
  * level the take gets. Android's own video recording takes its sound another way, which some USB
  * mics give nothing to.
  *
- * Used in order: [open], [start], [stop], [release]; [release] alone after a failed [open].
+ * Used in order: [open], [start], [stop], [release]; [release] alone after a failed [open]. Each
+ * from any thread, one at a time.
  *
  * @param input the input to read from, null for Android's choice ("Automatic").
  * @param audioSource the `MediaRecorder.AudioSource` ([CaptureSource]).
@@ -76,8 +77,9 @@ class InputReader(
         private set
 
     @Volatile private var reading = false
-    private var record: AudioRecord? = null
-    private var worker: Thread? = null
+    // Read on other threads (the routing label on the main thread, say) than the one that opens it.
+    @Volatile private var record: AudioRecord? = null
+    @Volatile private var worker: Thread? = null
     private var bufferBytes = 0
 
     /** Opens the input, not yet reading it; throws if it can't. */
@@ -106,7 +108,8 @@ class InputReader(
      * Starts reading the input [open]ed, on a thread of its own: each buffer, the gain applied,
      * goes to [deliver], with how it clipped, and to the meter. [onFailed] is called on that
      * thread if the reading ends by itself with an error ([failure] says what). Throws if the
-     * input won't start.
+     * input won't start: another app holding it, say, which on some Android versions
+     * `startRecording` doesn't throw for.
      */
     fun start(
         deliver: (buffer: ByteArray, read: Int, clipped: ClipCount) -> Unit = { _, _, _ -> },
@@ -115,6 +118,8 @@ class InputReader(
         val ar = checkNotNull(record) { "started without being opened" }
         analyzer?.reset()
         ar.startRecording()
+        // Not recording now means it never will: its reads would return nothing, at once, for ever.
+        check(ar.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "The input didn't start: another app may be using it" }
         reading = true
         val loop = CaptureLoop(
             buffer = ByteArray(CaptureLoop.readBytes(spec.sampleRate, spec.channels, bufferBytes)),
@@ -134,7 +139,8 @@ class InputReader(
             try {
                 loop.run()
             } catch (t: Throwable) {
-                failure = t
+                // A read cut short by [stop] is no failure.
+                if (reading) failure = t
             }
             if (failure != null) onFailed()
         }
@@ -153,12 +159,16 @@ class InputReader(
     /** Whether [t] is the reading thread. */
     fun runsOn(t: Thread): Boolean = t === worker
 
-    /** Stops reading and waits for the thread to end; the input stays open until [release]. */
+    /**
+     * Stops reading and waits for the thread to end; the input stays open until [release]. The
+     * input is stopped first, which ends a read waiting on it: an input that has stopped giving
+     * sound would otherwise hold the thread, and this, for ever.
+     */
     fun stop() {
         reading = false
+        try { record?.stop() } catch (_: Throwable) {}
         worker?.join()
         worker = null
-        try { record?.stop() } catch (_: Throwable) {}
         analyzer?.reset()
     }
 
