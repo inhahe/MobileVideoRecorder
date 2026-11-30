@@ -28,7 +28,7 @@ import kotlin.math.roundToLong
  *
  * @param sampleRate the capture rate, in frames a second.
  */
-class SoundClock(private val sampleRate: Int) {
+class SoundClock(val sampleRate: Int) {
 
     private val nominalNsPerFrame = NANOS_PER_SECOND.toDouble() / sampleRate
 
@@ -112,6 +112,17 @@ class SoundClock(private val sampleRate: Int) {
         val start = startFrame ?: return null
         return ((positionAt(nanos) - start) * 1_000_000.0 / sampleRate).roundToLong()
     }
+
+    /**
+     * The capture frame captured at [nanos] (positions counting the frames put in or left out
+     * for gaps); null before [start]: pauses, which go by it, can't come before.
+     */
+    @Synchronized
+    fun captureFrameAt(nanos: Long): Long? = if (startFrame == null) null else positionAt(nanos).roundToLong()
+
+    /** Delivered frame [delivered] as a capture frame, as [captureFrameAt] counts them. */
+    @Synchronized
+    fun captureFrameOf(delivered: Long): Long = delivered + correction
 
     /** The capture position (fractional) at time [nanos]. */
     private fun positionAt(nanos: Long): Double {

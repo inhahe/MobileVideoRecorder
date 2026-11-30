@@ -71,6 +71,12 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
     @Volatile
     var soundClock: SoundClock? = null
 
+    /** The take's pauses: the frames captured in one are left out, and the gap closed. */
+    var pauses = Pauses()
+
+    /** After a pause, frames are left out until a keyframe: the ones before it lean on frames not in the file. */
+    private var awaitingKeyframe = false
+
     /** The last video sample's time in the take, in microseconds: the video's length, about. */
     val videoEndUs: Long get() = synchronized(lock) { maxOf(0L, core.videoEndUs) }
 
@@ -124,14 +130,39 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
             videoStartNanos = frameNanos - frameOffsetNanos
         }
         val capturedNanos = frameNanos - frameOffsetNanos
-        val mappedUs = soundClock?.fileUsAt(capturedNanos) ?: ((capturedNanos - videoStartNanos) / 1000L)
+        val mappedUs = placeOutsidePauses(capturedNanos)
+        val keyFrame = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+        if (mappedUs == null) {
+            awaitingKeyframe = true // captured while paused
+            return
+        }
+        if (awaitingKeyframe) {
+            if (!keyFrame) return
+            awaitingKeyframe = false
+        }
         // The track's frames are in time order, each lasting until the next (there are no
         // B-frames), and its index holds no negative durations. The sound's timeline moves by
         // under a millisecond as its fit improves, frames are 16 ms or more apart; hold the order
         // regardless, since one step back would garble the picture there.
         val ptsUs = maxOf(mappedUs, lastVideoPtsUs + 1)
         lastVideoPtsUs = ptsUs
-        core.writeVideo(sample(buffer, info), ptsUs, info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0)
+        core.writeVideo(sample(buffer, info), ptsUs, keyFrame)
+    }
+
+    /**
+     * Where a frame captured at [capturedNanos] goes in the file, in microseconds, the pauses before
+     * it taken out; null if it was captured in one. By the sound's timeline when there is one, as
+     * the sound itself leaves pauses out by its frames; else by the clock.
+     */
+    private fun placeOutsidePauses(capturedNanos: Long): Long? {
+        val clock = soundClock
+        val frame = clock?.captureFrameAt(capturedNanos)
+        if (clock != null && frame != null) {
+            val before = pauses.framesBefore(frame) ?: return null
+            return clock.fileUsAt(capturedNanos)!! - before * 1_000_000L / clock.sampleRate
+        }
+        val before = pauses.nanosBefore(capturedNanos) ?: return null
+        return (capturedNanos - videoStartNanos - before) / 1000L
     }
 
     /**

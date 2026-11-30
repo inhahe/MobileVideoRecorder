@@ -36,6 +36,7 @@ import kotlin.math.min
  * @param aacPrimingFrames how late the named AAC encoder's sound comes out ([AacPriming]): the
  *   track leaves that much of its start out of the encoder's input, so its sound is on time.
  *   Asked on the capture thread, when the first sound goes in.
+ * @param pauses the take's pauses: the sound captured in one is left out.
  */
 class AudioCapture(
     private val spec: AudioFormatSpec,
@@ -46,6 +47,7 @@ class AudioCapture(
     initialInput: AudioDeviceInfo?,
     private val audioSource: Int,
     private val aacPrimingFrames: (encoder: String) -> Int,
+    private val pauses: Pauses,
 ) {
     /** Cached linear multiplier so the capture loop never does a pow() per buffer. */
     @Volatile private var gainLinear: Float = Gain.linear(initialGainDb)
@@ -112,6 +114,12 @@ class AudioCapture(
     private val frameBytes = 2 * spec.channels
     private val channelMask =
         if (spec.channels >= 2) AndroidAudioFormat.CHANNEL_IN_STEREO else AndroidAudioFormat.CHANNEL_IN_MONO
+
+    /**
+     * The sound's capture frame at [nanos], for a pause to begin or end at; null until the sound
+     * has been laid against the picture (pauses can't come before).
+     */
+    fun captureFrameAt(nanos: Long): Long? = aligner?.clock?.captureFrameAt(nanos)
 
     /** Whether [t] is capture's own thread. */
     fun runsOn(t: Thread): Boolean = t === worker
@@ -283,7 +291,7 @@ class AudioCapture(
             pollAac()
             if (aligned) {
                 gap?.let { correct(it) }
-                hold(startFrame, buffer.copyOf(read))
+                holdOutsidePauses(startFrame, buffer.copyOf(read))
                 // The video has no sound any more: end the take, as any capture failure does.
                 aacFailure?.let { throw it }
                 return
@@ -349,6 +357,19 @@ class AudioCapture(
             skipFrames -= skip
             val bytes = (skip * frameBytes).toInt()
             if (bytes < data.size) delay.add(start + skip, data.copyOfRange(bytes, data.size))
+        }
+
+        /** [hold]s what of delivered frames from [start] falls outside the take's pauses. */
+        private fun holdOutsidePauses(start: Long, data: ByteArray) {
+            val frames = (data.size / frameBytes).toLong()
+            val first = clock.captureFrameOf(start)
+            val kept = pauses.keptFrames(first, first + frames)
+            if (kept.size == 1 && kept[0].first == first && kept[0].last == first + frames - 1) return hold(start, data)
+            for (range in kept) {
+                val from = ((range.first - first) * frameBytes).toInt()
+                val until = ((range.last + 1 - first) * frameBytes).toInt()
+                hold(start + (range.first - first), data.copyOfRange(from, until))
+            }
         }
 
         /**

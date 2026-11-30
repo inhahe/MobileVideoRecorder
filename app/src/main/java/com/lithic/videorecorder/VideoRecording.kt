@@ -30,8 +30,9 @@ class VideoRecording(
     aacPrimingFrames: (encoder: String) -> Int,
 ) {
     private val muxer = AvMuxer(file, orientationHint, format.fps)
+    private val pauses = Pauses().also { muxer.pauses = it }
     private var video: VideoEncoder? = null
-    private val audio = AudioCapture(audioSpec, muxer, wavFile, analyzer, gainDb, input, audioSource, aacPrimingFrames)
+    private val audio = AudioCapture(audioSpec, muxer, wavFile, analyzer, gainDb, input, audioSource, aacPrimingFrames, pauses)
 
     /** What a finished recording came to. */
     class Report(
@@ -74,6 +75,35 @@ class VideoRecording(
 
     /** Whether the picture has started (its first frame is in). */
     val pictureStarted: Boolean get() = muxer.hasVideo
+
+    /** Whether the take is paused. */
+    val paused: Boolean get() = pauses.paused
+
+    /** How long the take has been paused, in all, in milliseconds. */
+    fun pausedMs(): Long = pauses.pausedNanos(System.nanoTime()) / 1_000_000L
+
+    /**
+     * Pauses the take: the camera stops drawing into the encoder, and the sound captured from now
+     * on is left out, until [resume]; the file closes the gap, in step. Returns false if it can't
+     * yet: the picture and the sound must both have started.
+     */
+    fun pause(): Boolean {
+        if (pauses.paused || !muxer.hasVideo) return false
+        val now = System.nanoTime()
+        val frame = audio.captureFrameAt(now) ?: return false
+        pauses.begin(now, frame)
+        camera.setDrawing(false)
+        return true
+    }
+
+    /** Goes on with the take after [pause], from a fresh keyframe. */
+    fun resume() {
+        if (!pauses.paused) return
+        val now = System.nanoTime()
+        pauses.end(now, audio.captureFrameAt(now) ?: -1L)
+        video?.requestKeyframe()
+        camera.setDrawing(true)
+    }
 
     /**
      * Called (on a background thread) when the sound or the picture stops by itself with an error:

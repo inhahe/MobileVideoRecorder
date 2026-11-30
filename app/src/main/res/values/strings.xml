@@ -4,6 +4,9 @@
     <!-- Main screen -->
     <string name="record">● Record</string>
     <string name="stop">■ Stop</string>
+    <string name="pause">❚❚ Pause</string>
+    <string name="resume">▶ Resume</string>
+    <string name="cant_pause_yet">A moment: the take is still starting.</string>
     <string name="flip_camera">Flip</string>
     <string name="lock">Lock AE/AF</string>
     <string name="unlock">Locked ✓</string>

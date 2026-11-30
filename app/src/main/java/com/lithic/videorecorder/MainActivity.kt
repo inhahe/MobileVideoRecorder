@@ -109,6 +109,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.spectrumView.source = { out -> (recording != null || monitor != null) && analyzer.takeBandsInto(out) }
         binding.recordButton.setOnClickListener { onRecordPressed() }
+        binding.pauseButton.setOnClickListener { onPausePressed() }
         binding.settingsButton.setOnClickListener {
             if (recording == null) startActivity(Intent(this, SettingsActivity::class.java))
         }
@@ -511,6 +512,14 @@ class MainActivity : AppCompatActivity() {
         refreshUi()
     }
 
+    /** Pauses the take, or goes on with it. */
+    private fun onPausePressed() {
+        val rec = recording ?: return
+        if (stopping) return
+        if (rec.paused) rec.resume() else if (!rec.pause()) Toast.makeText(this, R.string.cant_pause_yet, Toast.LENGTH_SHORT).show()
+        refreshUi()
+    }
+
     /**
      * Ends the recording and saves it, off the main thread (finishing the files takes a moment),
      * and says how it went. [reason], when given, is a whole sentence saying why it was stopped
@@ -597,7 +606,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshRecordingState() {
         val rec = recording
-        val ms = if (rec != null) SystemClock.elapsedRealtime() - recordingStartedAt else 0L
+        // The take's own length: what is paused isn't in it.
+        val ms = if (rec != null) SystemClock.elapsedRealtime() - recordingStartedAt - rec.pausedMs() else 0L
         // A file whose storage fills before its end is written can't be played: stop in time.
         if (rec != null && !stopping && ms - lastSpaceCheckMs >= SPACE_CHECK_MS) {
             lastSpaceCheckMs = ms
@@ -606,7 +616,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
         binding.timer.setTextIfChanged(formatTime(ms))
-        binding.recordingBadge.setTextIfChanged(if (rec != null) "● " + formatTime(ms) else "")
+        binding.recordingBadge.setTextIfChanged(
+            when {
+                rec == null -> ""
+                rec.paused -> "❚❚ " + formatTime(ms)
+                else -> "● " + formatTime(ms)
+            }
+        )
         val now = SystemClock.elapsedRealtime()
         val clips = rec?.clips ?: monitor?.clips
         binding.clipInput.visibility = if (clips?.input?.within(now, CLIP_HOLD_MS) == true) View.VISIBLE else View.INVISIBLE
@@ -687,6 +703,9 @@ class MainActivity : AppCompatActivity() {
         val recordingNow = recording != null
         binding.recordButton.setText(if (recordingNow) R.string.stop else R.string.record)
         binding.recordButton.isEnabled = !stopping
+        binding.pauseButton.visibility = if (recordingNow) View.VISIBLE else View.GONE
+        binding.pauseButton.isEnabled = !stopping
+        binding.pauseButton.setText(if (recording?.paused == true) R.string.resume else R.string.pause)
         binding.flipButton.isEnabled = !recordingNow && CameraCatalog.hasOther(this, settings.lensFacing)
         binding.settingsButton.isEnabled = !recordingNow
         binding.soundValue.isEnabled = !recordingNow

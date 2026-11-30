@@ -225,6 +225,16 @@
                 android:textSize="28sp" />
 
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/pauseButton"
+                android:layout_width="wrap_content"
+                android:layout_height="64dp"
+                android:layout_marginEnd="8dp"
+                android:text="@string/pause"
+                android:textSize="18sp"
+                android:visibility="gone"
+                app:backgroundTint="#555555" />
+
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/recordButton"
                 android:layout_width="wrap_content"
                 android:layout_height="64dp"

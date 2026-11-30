@@ -8,10 +8,6 @@ Open bugs, limits and debt, each with where it lives and what fixing it would ta
   Splitting at 4 GB can only be seen on Android 10 or a removable card, and the gap filling only
   when the input really loses sound.
 
-- **No pause.** The voice recorder pauses; a video here can only be stopped. Pausing would mean
-  holding the camera's drawing into the encoder and shifting every later timestamp back by the
-  paused span, in both tracks.
-
 - **Recording ends when the app leaves the screen.** Android takes the camera from an app that isn't
   in front, so a call or a press of Home stops the video (it is saved). A foreground service of
   type `camera|microphone` would keep the camera only on some devices and versions.

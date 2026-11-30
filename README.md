@@ -49,6 +49,9 @@ videos came out silent while Voice Recorder recorded the same mic fine.
   name with `_2`, `_3`, …; nothing is ever overwritten.
 - **Any folder:** choose where videos go with the built-in folder navigator (needs "All files
   access"); they also show up in the gallery.
+- **Pause:** while recording, **Pause** holds the take and **Resume** goes on with it; the file
+  plays straight through, the paused stretch left out of the picture and the sound alike, in step,
+  and the timer counts only what is recorded.
 - **After each video:** its name and length, a **Play** button, and what went wrong if anything did.
 - **Nothing lost to a crash or a dead battery:** the video is written in one-second fragments as
   it records, so a take cut off any way at all still plays up to about a second before. A take
@@ -94,7 +97,7 @@ Or copy the APK to the phone and open it there. `local.properties` must point at
 - Recording stops (and saves) when the app leaves the screen, since Android takes the camera from
   an app that isn't in front. Keep the screen on and the app open while recording; the app keeps
   the screen from sleeping meanwhile.
-- No pause. See `known-issues.md` for the rest.
+- See `known-issues.md`.
 
 ## License
 

@@ -114,6 +114,7 @@ class CameraController(context: Context, private val onError: (message: String, 
         }
         recordSurface = target
         recordFailed = onFailed
+        drawing = true
         if (device != null) configure()
     }
 
@@ -150,13 +151,13 @@ class CameraController(context: Context, private val onError: (message: String, 
         handler.post {
             val s = session ?: return@post
             try {
-                val trigger = builder(targets()) ?: return@post
+                val trigger = builder(requestTargets()) ?: return@post
                 trigger.set(
                     CaptureRequest.CONTROL_AF_TRIGGER,
                     if (lock) CameraMetadata.CONTROL_AF_TRIGGER_START else CameraMetadata.CONTROL_AF_TRIGGER_CANCEL
                 )
                 s.capture(trigger.build(), null, handler)
-                builder(targets())?.let { s.setRepeatingRequest(it.build(), null, handler) }
+                builder(requestTargets())?.let { s.setRepeatingRequest(it.build(), null, handler) }
             } catch (t: Throwable) {
                 onError("The camera didn't take the lock: ${t.message}", false)
             }
@@ -222,7 +223,29 @@ class CameraController(context: Context, private val onError: (message: String, 
         onError(message, true)
     }
 
+    /** The surfaces a session holds: the preview, and the encoder's while recording. */
     private fun targets(): List<Surface> = listOfNotNull(previewSurface, recordSurface)
+
+    /** The surfaces requests draw into: those, but the encoder's not while the take is paused. */
+    private fun requestTargets(): List<Surface> = listOfNotNull(previewSurface, recordSurface?.takeIf { drawing })
+
+    /** Whether the camera draws into the encoder's surface while recording: not while paused. */
+    @Volatile
+    private var drawing = true
+
+    /**
+     * Draws into the encoder's surface again ([on]) or stops (a pause), in the session there is:
+     * only the repeating request changes. A session being made takes it up when it starts.
+     */
+    fun setDrawing(on: Boolean) = handler.post {
+        drawing = on
+        val s = session ?: return@post
+        try {
+            builder(requestTargets())?.let { s.setRepeatingRequest(it.build(), null, handler) }
+        } catch (t: Throwable) {
+            onError("The camera didn't take that: ${t.message}", false)
+        }
+    }
 
     /**
      * A new session for [targets], with the repeating request running. [then] runs once it is
@@ -247,7 +270,7 @@ class CameraController(context: Context, private val onError: (message: String, 
                     }
                     session = s
                     try {
-                        val request = builder(surfaces) ?: throw IllegalStateException("The camera closed")
+                        val request = builder(requestTargets()) ?: throw IllegalStateException("The camera closed")
                         // A new session starts its focus afresh: hold it again where it was. In
                         // continuous video focus the trigger locks at once, without a search.
                         if (locked) {

@@ -26,6 +26,7 @@ recorder's own capture code, and puts the two into one MP4 itself.
 | `AvMuxer.kt` | The MP4, shared by two threads: synchronized; sets time 0 at the first video frame and finds that frame's clock; turns the encoders' formats into `Mp4Track`s; `Mp4Writer` behind `Mp4Part`. |
 | `Mp4Writer.kt` | Pure: the app's own MP4 writer, a "hybrid" MP4 (see *Files*): fragmented while recording, an ordinary MP4 once finished. Also `AnnexB` (the encoder's start codes to MP4's lengths) and the box builder. Tested with real streams through ffprobe and ffmpeg where they are installed. |
 | `MuxCore.kt` | Pure: what goes into the file when. The file starts once the picture's format and first frame and the sound's first *sample* are in (or the sound has ended without one): a file takes no track once its header is written, and a sound track with no samples has no place in it. Sound is written behind the picture (a sample waits until the picture reaches its time), so at the end the sound past the last frame is left out. Picture held more than 10 s for a sound that never comes goes on without it. A file nearing its size limit ends at the next keyframe, and the take goes on in a new file from there (see *Files*). |
+| `Pauses.kt` | Pure: the take's pauses, in time and in the sound's frames, for both tracks to leave out alike (see *Pause*). |
 | `AvTiming.kt` | Pure: `frameClockOffset` (which clock a camera frame is on), `orientationHint`. |
 | `SoundClock.kt` | Pure: the sound's capture times through the take, fitted from `getTimestamp` readings; finds sound lost on the way, and places the picture on the sound's timeline (see *Sync*). |
 | `VideoFormats.kt` | Pure: `VideoSize`, the sizes/fps/bitrates offered, the default bitrate, the preview's size. |
@@ -151,6 +152,19 @@ rate the AAC encoder claims but doesn't do. The WAV, when kept, has the capture 
 - A file whose storage fills before its index is written can't be played. While recording, the
   free space is checked every second; below 64 MB plus five seconds of the take's data, the take
   is stopped and saved. Record refuses to start with less than twice that.
+
+## Pause
+
+A pause is kept by `Pauses`, shared by the picture and the sound, in two measures: when it began
+and ended on `CLOCK_MONOTONIC`, and which of the sound's capture frames (`SoundClock`) those moments
+were, worked out once, when it begins and ends. The camera stops drawing into the encoder
+(`CameraController.setDrawing`: only the repeating request changes, in the same session). The
+sound leaves out the frames in a pause, at delivery, before the hold-back. The picture leaves out
+the frames captured in one, and puts the rest where the sound's frames say, less the sound left
+out before them, so the two agree to the frame and the gap closes in both. After a resume the
+encoder is asked for a keyframe, and frames are left out until one comes: those before it would
+lean on frames that aren't in the file. A pause can start only once the picture and the sound
+have both started.
 
 ## Lifecycle
 

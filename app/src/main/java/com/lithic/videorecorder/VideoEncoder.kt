@@ -54,6 +54,15 @@ class VideoEncoder(size: VideoSize, fps: Int, bitrateMbps: Int, private val muxe
         }
     }
 
+    /** Asks for the next frame to be a keyframe: after a pause, nothing must lean on the frames left out. */
+    fun requestKeyframe() {
+        try {
+            codec.setParameters(android.os.Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
+        } catch (_: Throwable) {
+            // An encoder that won't: the muxer waits for its next keyframe in any case.
+        }
+    }
+
     /** Whether [t] is the encoder's own thread, which moves its frames into the muxer. */
     fun runsOn(t: Thread): Boolean = t === worker
 
