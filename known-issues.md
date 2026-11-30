@@ -12,11 +12,6 @@ Open bugs, limits and debt, each with where it lives and what fixing it would ta
   in front, so a call or a press of Home stops the video (it is saved). A foreground service of
   type `camera|microphone` would keep the camera only on some devices and versions.
 
-- **The screen's controls don't turn with the phone.** The screen is portrait-only; a video made
-  holding the phone sideways comes out landscape (the orientation hint), but the buttons stay
-  where they were. Turning the controls (not the layout) with `OrientationEventListener` would fix
-  it.
-
 - **Session switch at Record, and Lock AE/AF across it.** Starting a recording builds a new camera
   session with the encoder's surface, so the preview pauses for a moment and the video starts
   after it. With Lock AE/AF on, the new session's very first request asks for the lock: on a

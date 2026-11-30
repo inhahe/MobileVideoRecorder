@@ -10,6 +10,8 @@
     <color name="warn_red_on_dark">#EF9A9A</color>
     <color name="dim_text">#9E9E9E</color>
     <color name="folder_tint">#FBC02D</color>
+    <!-- The lock icon while exposure, white balance and focus are locked. -->
+    <color name="locked_tint">#FFD54F</color>
 
     <color name="note_bg">#FFF8E1</color>
     <color name="note_title">#E65100</color>

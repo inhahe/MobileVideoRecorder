@@ -10,6 +10,9 @@ object AvTiming {
     /** How far ahead of the clock a frame's timestamp may be (clocks read a moment apart). */
     private const val MAX_FRAME_LEAD_NS = 50_000_000L
 
+    /** How close to a quarter turn the phone must come for the controls to turn to it, in degrees. */
+    private const val TURN_CAPTURE_DEGREES = 30
+
     /**
      * What to subtract from a camera frame's timestamp to put it on `CLOCK_MONOTONIC`
      * (`System.nanoTime`), the clock the sound is timed on; null when the timestamp is on neither
@@ -55,4 +58,31 @@ object AvTiming {
         val turn = if (frontFacing) -device else device
         return ((sensorOrientation + turn) % 360 + 360) % 360
     }
+
+    /**
+     * How far the screen's controls are to be turned back (counterclockwise) to stay upright: the
+     * quarter turn the phone is held at.
+     *
+     * @param current the turn they have now: 0, 90, 180 or 270.
+     * @param orientation how far the phone is turned clockwise, in degrees, as
+     *   `OrientationEventListener` reports it, or a negative value when unknown (the phone lying
+     *   flat).
+     * @return the nearest quarter turn once the phone is within [TURN_CAPTURE_DEGREES] of it, so
+     *   that a phone held near 45° doesn't make them flip back and forth; [current] until then,
+     *   and while the orientation is unknown.
+     */
+    fun buttonTurn(current: Int, orientation: Int): Int {
+        if (orientation < 0) return current
+        val nearest = (orientation + 45) / 90 * 90 % 360
+        if (nearest == current) return current
+        val off = abs(((orientation - nearest) % 360 + 540) % 360 - 180)
+        return if (off <= TURN_CAPTURE_DEGREES) nearest else current
+    }
+
+    /**
+     * The rotation for a view at rotation [from] to go to, to show rotation [to]: the one that
+     * looks the same as [to] (a whole number of turns apart) reached the shorter way round, so that
+     * a turn from 270° to 0° goes on 90°, not back 270°. In degrees, clockwise, as `View.rotation`.
+     */
+    fun nearestRotation(from: Float, to: Float): Float = from + (((to - from) % 360f + 540f) % 360f - 180f)
 }

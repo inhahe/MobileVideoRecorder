@@ -2,6 +2,7 @@ package com.lithic.videorecorder
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.media.AudioDeviceCallback
@@ -21,9 +22,11 @@ import android.view.WindowManager
 import android.widget.ArrayAdapter
 import android.widget.AutoCompleteTextView
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.SeekBar
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
@@ -67,6 +70,9 @@ class MainActivity : AppCompatActivity() {
     /** How far the phone is turned, in degrees clockwise, or -1 when flat or unknown. */
     @Volatile private var deviceRotation = -1
     private lateinit var orientationListener: OrientationEventListener
+
+    /** How far the controls are turned back to stay upright as the phone is held ([AvTiming.buttonTurn]). */
+    private var buttonTurn = 0
 
     private val timerTick = object : Runnable {
         override fun run() {
@@ -114,6 +120,8 @@ class MainActivity : AppCompatActivity() {
             if (recording == null) startActivity(Intent(this, SettingsActivity::class.java))
         }
         binding.flipButton.setOnClickListener { flipCamera() }
+        binding.flipButton.describe(R.string.flip_camera)
+        binding.settingsButton.describe(R.string.settings)
         binding.lockButton.setOnClickListener {
             camera.setLocked(!camera.locked)
             refreshLockButton()
@@ -149,6 +157,11 @@ class MainActivity : AppCompatActivity() {
         orientationListener = object : OrientationEventListener(this) {
             override fun onOrientationChanged(orientation: Int) {
                 deviceRotation = if (orientation == ORIENTATION_UNKNOWN) -1 else orientation
+                val turn = AvTiming.buttonTurn(buttonTurn, deviceRotation)
+                if (turn != buttonTurn) {
+                    buttonTurn = turn
+                    turnButtons()
+                }
             }
         }
 
@@ -284,7 +297,42 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshLockButton() {
-        binding.lockButton.setText(if (camera.locked) R.string.unlock else R.string.lock)
+        val locked = camera.locked
+        binding.lockButton.setImageResource(if (locked) R.drawable.ic_cam_lock else R.drawable.ic_cam_lock_open)
+        binding.lockButton.imageTintList = if (locked) ColorStateList.valueOf(getColor(R.color.locked_tint)) else null
+        binding.lockButton.describe(if (locked) R.string.unlock else R.string.lock)
+    }
+
+    /**
+     * Turns the controls to stay upright however the phone is held ([buttonTurn]), the shorter way
+     * round. The screen stays portrait, as in the phone's own camera: only the icons turn, the
+     * words don't, which is why the controls are icons.
+     */
+    private fun turnButtons() {
+        val upright = -buttonTurn.toFloat()
+        for (b in listOf(binding.lockButton, binding.flipButton, binding.settingsButton, binding.pauseButton, binding.recordButton)) {
+            val target = AvTiming.nearestRotation(b.rotation, upright)
+            if (b.isShown) {
+                b.animate().rotation(target).setDuration(TURN_MS).start()
+            } else {
+                // Not seen (the panel hidden, Pause while idle): turned at once, ready when shown.
+                b.animate().cancel()
+                b.rotation = target
+            }
+        }
+    }
+
+    /** Names an icon button: for TalkBack, and as the tooltip a long press shows. */
+    private fun ImageButton.describe(@StringRes text: Int) {
+        val s = getString(text)
+        contentDescription = s
+        tooltipText = s
+    }
+
+    /** Enables or disables an icon button, dimmed while it can't be used: an icon has no look of its own for that. */
+    private fun ImageButton.setUsable(on: Boolean) {
+        isEnabled = on
+        alpha = if (on) 1f else DISABLED_ALPHA
     }
 
     // --- input device (as the voice recorder chooses it) -----------------------
@@ -701,13 +749,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshUi() {
         val recordingNow = recording != null
-        binding.recordButton.setText(if (recordingNow) R.string.stop else R.string.record)
-        binding.recordButton.isEnabled = !stopping
+        binding.recordButton.setImageResource(if (recordingNow) R.drawable.ic_cam_stop else R.drawable.ic_cam_record)
+        binding.recordButton.describe(if (recordingNow) R.string.stop else R.string.record)
+        binding.recordButton.setUsable(!stopping)
+        val paused = recording?.paused == true
         binding.pauseButton.visibility = if (recordingNow) View.VISIBLE else View.GONE
-        binding.pauseButton.isEnabled = !stopping
-        binding.pauseButton.setText(if (recording?.paused == true) R.string.resume else R.string.pause)
-        binding.flipButton.isEnabled = !recordingNow && CameraCatalog.hasOther(this, settings.lensFacing)
-        binding.settingsButton.isEnabled = !recordingNow
+        binding.pauseButton.setImageResource(if (paused) R.drawable.ic_cam_resume else R.drawable.ic_cam_pause)
+        binding.pauseButton.describe(if (paused) R.string.resume else R.string.pause)
+        binding.pauseButton.setUsable(!stopping)
+        binding.flipButton.setUsable(!recordingNow && CameraCatalog.hasOther(this, settings.lensFacing))
+        binding.settingsButton.setUsable(!recordingNow)
         binding.soundValue.isEnabled = !recordingNow
         binding.nameValue.isEnabled = !recordingNow
         binding.storageNote.visibility = if (PermissionUtil.hasStoragePermission(this)) View.GONE else View.VISIBLE
@@ -920,6 +971,10 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TICK_MS = 200L
+        /** How long the controls take to turn with the phone. */
+        private const val TURN_MS = 250L
+        /** How faint a control is drawn while it can't be used (Material's disabled opacity). */
+        private const val DISABLED_ALPHA = 0.38f
         private const val PICKER_TAG = "dir_picker"
         private const val STATE_WELCOME_SHOWN = "welcomeShown"
 
