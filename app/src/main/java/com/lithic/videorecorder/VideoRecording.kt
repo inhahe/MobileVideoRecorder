@@ -17,6 +17,8 @@ import java.io.File
  *   asked on the capture thread when the first sound goes in.
  * @param onFileMade told of every file the take is about to make (its MP4s and WAVs, parts
  *   included), on whichever thread makes it: what a take the app dies during leaves behind.
+ * @param card what is known of whether the take's card holds files of 4 GiB, which its MP4 and
+ *   WAV share and add to ([CardFiles]); null for storage that isn't a removable card.
  */
 class VideoRecording(
     private val camera: CameraController,
@@ -31,6 +33,7 @@ class VideoRecording(
     orientationHint: Int,
     aacPrimingFrames: (encoder: String) -> Int,
     private val onFileMade: (File) -> Unit = {},
+    card: CardAnswer? = null,
 ) {
     /** The files this take has made, or was about to: what [onFileMade] was told. */
     private val noted = java.util.Collections.synchronizedList(ArrayList<File>())
@@ -48,9 +51,9 @@ class VideoRecording(
 
     private val pauses = Pauses()
     // After a pause the picture may need a keyframe asked for again (PictureGate).
-    private val muxer = AvMuxer(file, orientationHint, format.fps, pauses, requestKeyframe = { video?.requestKeyframe() }, onPartMade = ::noteMade)
+    private val muxer = AvMuxer(file, orientationHint, format.fps, pauses, requestKeyframe = { video?.requestKeyframe() }, onPartMade = ::noteMade, card = card)
     @Volatile private var video: VideoEncoder? = null
-    private val audio = AudioCapture(audioSpec, muxer, wavFile, analyzer, gainDb, input, audioSource, aacPrimingFrames, pauses, onPartMade = ::noteMade)
+    private val audio = AudioCapture(audioSpec, muxer, wavFile, analyzer, gainDb, input, audioSource, aacPrimingFrames, pauses, onPartMade = ::noteMade, card = card)
 
     /** What a finished recording came to. */
     class Report(

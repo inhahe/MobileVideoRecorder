@@ -115,7 +115,7 @@ object AacPriming {
      */
     fun measure(encoderName: String, format: MediaFormat, sampleRate: Int, channels: Int, cancelled: () -> Boolean = { false }): Int? = try {
         val pcm = ByteBuffer.allocate(FRAMES * AudioFormatSpec.frameBytes(channels)).order(ByteOrder.LITTLE_ENDIAN)
-        for (c in 0 until channels) pcm.putShort((CLICK_AT * channels + c) * 2, 30_000)
+        for (c in 0 until channels) pcm.putShort(CLICK_AT * AudioFormatSpec.frameBytes(channels) + c * AudioFormatSpec.BYTES_PER_SAMPLE, 30_000)
         val (config, frames) = encode(encoderName, format, pcm.array(), sampleRate, channels, cancelled)
         val peakUs = if (cancelled()) null else decodePeakUs(config, frames, sampleRate, channels, cancelled)
         if (peakUs == null || cancelled()) null

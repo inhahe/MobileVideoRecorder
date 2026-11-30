@@ -93,7 +93,7 @@ class InputReader(
         }
         // A second of buffer at least: the input must outlast a stall of the thread that reads it
         // (in a take it also encodes and writes the WAV), or the sound it loses comes out as a gap.
-        bufferBytes = maxOf(minBuffer * 2, spec.sampleRate * 2 * spec.channels)
+        bufferBytes = maxOf(minBuffer * 2, spec.sampleRate * spec.frameBytes)
         val ar = AudioRecord(audioSource, spec.sampleRate, channelMask, AndroidAudioFormat.ENCODING_PCM_16BIT, bufferBytes)
         if (ar.state != AudioRecord.STATE_INITIALIZED) {
             ar.release()

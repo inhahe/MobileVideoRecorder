@@ -1,6 +1,7 @@
 package com.lithic.videorecorder
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -123,12 +124,41 @@ class WavCutOffTest {
         wav.start()
         try {
             wav.write(chunk, 0, chunk.size)
-            assertTrue(wav.canGrowPast(limit = 1_000_000))
+            assertEquals(true, wav.canGrowPast(limit = 1_000_000))
             assertEquals(WavPcmEncoder.HEADER_BYTES + chunk.size.toLong(), file.length())
             wav.write(chunk, 0, chunk.size) // and the next write goes where it would have
             wav.finish()
             val bytes = file.readBytes()
             org.junit.Assert.assertArrayEquals(chunk + chunk, bytes.copyOfRange(WavPcmEncoder.HEADER_BYTES, bytes.size))
+        } finally {
+            wav.abort()
+        }
+    }
+
+    @Test
+    fun aCardTooFullToTryIsNotTried() {
+        // It would refuse for want of room: that says nothing of the card.
+        val wav = WavPcmEncoder(spec, file, WavPcmEncoder.RIFF_LIMIT, usableSpace = { 1L shl 20 })
+        wav.start()
+        try {
+            wav.write(chunk, 0, chunk.size)
+            assertNull(wav.canGrowPast(limit = 1_000_000))
+        } finally {
+            wav.abort()
+        }
+    }
+
+    @Test
+    fun bytesPastTheSoundAreNotCountedAsSound() {
+        // As a try of the card that couldn't put the file back would leave it: longer than written.
+        val wav = WavPcmEncoder(spec, file)
+        wav.start()
+        try {
+            wav.write(chunk, 0, chunk.size)
+            java.io.RandomAccessFile(file, "rw").use { it.setLength(it.length() + 1_000) }
+            wav.finish()
+            assertEquals(WavPcmEncoder.HEADER_BYTES + chunk.size.toLong(), file.length())
+            assertEquals(chunk.size.toLong(), WavFields.read(file.readBytes()).dataSize)
         } finally {
             wav.abort()
         }

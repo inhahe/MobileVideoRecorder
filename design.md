@@ -16,7 +16,7 @@ recorder's own capture code, and puts the two into one MP4 itself.
 |---|---|
 | `MainActivity.kt` | The camera screen: preview, the sound's controls (input, sample rate, gain, clip lights, meter), the next name, Record/Stop and Pause (round icons; they and the top bar's lock, flip and settings icons turn to stay upright however the phone is held, `turnButtons` by `AvTiming.buttonTurn`, the screen itself staying portrait), and setting up (`advanceSetup`: the welcome, camera and microphone, All files access, the folder; each step's dialog or result comes back to it, so a step left is taken up again when the screen next comes into view, and permissions are asked for once each time). Owns the `CameraController` and the `VideoRecording` in progress. Each time it comes up, until answered, looks for takes the app died during or whose stop failed (`checkUnfinished`, see *Lifecycle*). |
 | `SettingsActivity.kt` | The defaults, as rows built in code; offers only what this phone's camera and encoders can do (`CameraCatalog`, `SampleRateSupport`). |
-| `Settings.kt` | SharedPreferences: picture (lens, size, fps, bitrate, stabilization), sound (rate, channels, AAC bitrate, gain, input, processing, WAV, the level meter before recording), files (folder, name pattern, next name, recent names), and the files of takes under way (`unfinishedFiles`: each noted as it is made, forgotten when its take ends). `audioSpec()` snaps the rate to what the AAC encoder really does. |
+| `Settings.kt` | SharedPreferences: picture (lens, size, fps, bitrate, stabilization), sound (rate, channels, AAC bitrate, gain, input, processing, WAV, the level meter before recording), files (folder, name pattern, next name, recent names), the files of takes under way (`unfinishedFiles`: each noted as it is made, forgotten when its take ends), and what takes found of each card (`cardBigFiles`, by volume id). `audioSpec()` snaps the rate to what the AAC encoder really does. |
 | `CameraCatalog.kt` | Each camera's characteristics: sizes the camera streams *and* the H.264 encoder takes, fixed fps ranges and the stream's top rate per size, preview sizes, stabilization, continuous video focus. `PictureFormat.resolve` snaps the settings to it. |
 | `CameraController.kt` | Camera2 on its own thread: a session with the preview alone while idle, with the preview and the encoder's input surface while recording (a new session each time); requests use `TEMPLATE_RECORD` with the fps fixed (`AE_TARGET_FPS_RANGE` fps..fps), continuous video focus, stabilization as set, and AE/AWB lock plus an AF trigger for **Lock AE/AF** (re-sent when the session is recreated). Creating a session closes the one before, whose callbacks may still be queued: every session has a generation, and callbacks from any but the latest are ignored. **Lock AE/AF** pressed while a session is being made is applied by that session when it starts. Record pressed while the camera is still opening starts once it has opened. Errors say whether the camera is closed (taken, disconnected, failed, or unable to stream the preview), which ends a recording, or only refused a request. |
 | `VideoRecording.kt` | One take: starts the sound first, then the encoder and the camera's drawing into it; on stop, stops the camera's drawing (waiting for the session switch), ends the encoder, the sound, the muxer. Keeps what was recorded after an error; deletes a file with no picture. |
@@ -27,6 +27,7 @@ recorder's own capture code, and puts the two into one MP4 itself.
 | `Mp4Writer.kt` | Pure: the app's own MP4 writer, a "hybrid" MP4 (see *Files*): fragmented while recording, an ordinary MP4 once finished. Also `AnnexB` (the encoder's start codes to MP4's lengths, one copy per sample) and the box builder. Tested with real streams through ffprobe and ffmpeg where they are installed. |
 | `Mp4Finish.kt` | Pure: the finished take's index (`finalMoov`: the fragmented header's boxes, `mvex` out, the durations and the edit list in, each sample table filled), which `Mp4Writer.stop` writes; and, for a take cut off, the same from the file alone (`inspect`, `finish`): the index read back out of the fragments' `moof`s, every sample that reached the disk whole kept (a fragment cut off within its samples keeps those, its `mdat` shortened to them), then the index appended and the rest turned `free`, in `stop`'s order, so a finishing cut off can be run again. A take stopped and one cut off then finished are the same file, byte for byte (tested). Only this app's layout is read: a whole box out of place leaves the file alone (`UNKNOWN`); a file cut off before its header was whole is `EMPTY`. |
 | `TakeRepair.kt` | Pure: a cut-off take's files, MP4 (`Mp4Finish`) or WAV (`WavPcmEncoder.inspectCutOff`/`finishCutOff`: the sizes of what it holds, in whole frames): what each was left as (`FileState`: finished, cut off, empty, not this app's, out of reach, gone), and finishing it; one with nothing in it is removed. A file not there is gone only if its storage is there; else, like one that can't be read, out of reach, and looked at again later. |
+| `CardFiles.kt` | Pure but for reading the mount table; shared with the voice recorder: whether a card holds files of 4 GiB (see *Files*). `volumeId` (the card's folder under `/storage`), `typeFromMountInfo` and `holdsBigFiles` (what `/proc/self/mountinfo` says of it), `canGrowPast` (the try: grown past the limit, read back, put back), and `CardAnswer`, what one take's files know of their card, which `answerFor` makes from the mount and `Settings`' memory of the card (`MainActivity.cardAnswerFor`). |
 | `WriteQueue.kt` | Pure: a file's writes run in order on a thread of their own, so the threads that hand `Mp4Writer` samples (under `AvMuxer`'s lock, the capture thread's among them) never wait for a stalled disk; a caller waits only once 64 MB are queued. The first failure ends the writing and is thrown to the next caller. |
 | `MuxCore.kt` | Pure: what goes into the file when. The file starts once the picture's format and first frame and the sound's first *sample* are in (or the sound has ended without one): a file takes no track once its header is written, and a sound track with no samples has no place in it. Sound is written behind the picture (a sample waits until the picture reaches its time), so at the end the sound past the last frame is left out. Picture held more than 10 s for a sound that never comes goes on without it. A file nearing its size limit ends at the next keyframe, and the take goes on in a new file from there (see *Files*). |
 | `Pauses.kt` | Pure: the take's pauses, in time and in the sound's frames, for both tracks to leave out alike (see *Pause*). |
@@ -146,14 +147,24 @@ rate the AAC encoder claims but doesn't do. The WAV, when kept, has the capture 
   the picture's colours in a `colr` box when the encoder's format says them (`VideoColor`, as
   Android's `ColorUtils` maps them), so players don't have to guess the range.
 - One take is one MP4, however long, unless it is saved on a FAT32 card, whose files stop short
-  of 4 GiB. Android's API can't tell FAT32 from exFAT, so on a removable card
-  (`AvMuxer.fileSizeLimit`) the first file is asked, 80 MB before that, whether it can grow past
-  it (`Mp4Part.startFat32Probe`, in order with the writes: the file made a byte longer than FAT32
-  holds for a moment, which grows it by those 80 MB or so, on exFAT taking the clusters and, on
-  older drivers, writing zeros; not with too little free space, when the answer is no); exFAT,
-  which most cards over 32 GB are, says yes, and the take stays one file. Otherwise (or with no answer yet) within 64 MB of the limit (room for the index and
-  for the picture until the next keyframe, at most a second), the file ends at the next keyframe
-  and the take goes on in `<name>_part2.mp4`, `_part3`, ..., each starting at 0 with a keyframe. The sound before the
+  of 4 GiB. Android's API can't tell FAT32 from exFAT, so a take on a removable card learns it
+  (`CardFiles`, shared with the voice recorder), into one `CardAnswer` its MP4 and WAV share:
+  from the card's own mount in `/proc/self/mountinfo` (`/mnt/media_rw/<volume id>`, `vfat` or
+  `exfat`; Samsung's `sdfat` says which it serves in its `fs=` option) at the take's start;
+  failing that, from what an earlier take on the card found (`Settings.cardBigFiles`, by volume
+  id); failing that, by trying. Then the first file is asked, 80 MB before the limit, whether it
+  can grow past it (`Mp4Part.startFat32Probe`, in order with the writes: the file made a byte
+  longer than FAT32 holds for a moment and put back, its length read back to be sure, which
+  grows it by those 80 MB or so, on exFAT taking the clusters and, on older drivers, writing
+  zeros). Not if that would grow it by more than 192 MB (`Mp4Writer.MAX_PROBE_GROWTH_BYTES`:
+  a take cut off during the try must still look cut off, below `Mp4Finish.MAX_CUT_BYTES`), nor
+  with too little free space: then no answer comes, and nothing is learnt of the card. What a
+  try finds, whichever of the take's files makes it, is kept for the card's later takes. exFAT,
+  which most cards over 32 GB are, keeps the take one file; a yes that comes late calls off a
+  split pending, or stops the files after the split from splitting. Otherwise (FAT32, or no
+  answer) within 64 MB of the limit (room for the index and for the picture until the next
+  keyframe, at most a second), the file ends at the next keyframe and the take goes on in
+  `<name>_part2.mp4`, `_part3`, ..., each starting at 0 with a keyframe. The sound before the
   keyframe goes to the old file, which stays open until the sound has passed that point.
 - The WAV (`WavTrack`) is one file however long the take: past 4 GiB (six hours of 48 kHz
   stereo), where RIFF's 32-bit sizes stop, it is finished as RF64 (EBU Tech 3306: `RF64` for
@@ -161,9 +172,11 @@ rate the AAC encoder claims but doesn't do. The WAV, when kept, has the capture 
   libsndfile, Audacity and most editors read; from 4 GiB on the header is rewritten as RF64 with
   the sizes so far every second of sound, so a take cut off past 4 GiB is RF64 already, all but
   its last second (below that, its "unknown" sizes read to the end of the file). On a removable
-  card that turns out to be FAT32 (tried as the first part is about to be full:
-  `WavPcmEncoder.canGrowPastFat32`), which holds no file of 4 GiB, it goes on in
-  `<name>_part2.wav`, ... instead, each full part finished on a thread of its own. A WAV write that fails
+  card that is FAT32 (as the take knows it, above, or as the first part finds when it is about
+  to be full: `WavPcmEncoder.canGrowPastFat32`, a few bytes' growth), which holds no file of
+  4 GiB, it goes on in `<name>_part2.wav`, ... instead: the full part finished and the next
+  opened on the capture thread, as every write is, the input's second of buffer covering those
+  directory updates once in six hours. A WAV write that fails
   (a card removed) ends the WAV, keeping what it got, not the take: the WAV is a copy, and the
   video has its own sound.
 - The WAV goes beside the video, except where Android won't let the app make a sound file:
@@ -261,5 +274,11 @@ What the JVM tests can't reach, in the order worth checking:
    move again within a couple of seconds.
 9. **A long take on a card:** on an exFAT card (most over 32 GB), a take past 4 GB stays one MP4
    (and one WAV); on a FAT32 card (32 GB or less, as a rule) it goes on in `_part2`, cleanly at a
-   keyframe. The app tries which by making the file a little longer than 4 GiB for a moment: check
-   that FAT32 really refuses it through Android's storage layer, or the take would fail at 4 GB.
+   keyframe. First, whether the app can read the card's file system: `adb shell run-as
+   com.lithic.videorecorder cat /proc/self/mountinfo | grep media_rw` should list the card's
+   mount with `vfat`, `exfat`, or `sdfat` and an `fs=` option (a debug build; else
+   `adb shell cat /proc/self/mountinfo`, which is the shell's, not the app's). If it does, the try
+   below isn't made. If not, the app tries by making the file a little longer than 4 GiB for a
+   moment, reading the length back: on FAT32 the refusal should come through Android's storage
+   layer as EFBIG (`CardFiles.refusedForSize`). Any other error gives no answer, which splits all
+   the same, but leaves the card to be tried again by every take.

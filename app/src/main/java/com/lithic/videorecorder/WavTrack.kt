@@ -1,6 +1,5 @@
 package com.lithic.videorecorder
 
-import kotlin.concurrent.thread
 import kotlin.math.min
 
 /** One WAV file being written: [WavPcmEncoder] in the app, a fake in the tests. */
@@ -11,8 +10,8 @@ interface WavPart {
     /** Cuts what was written to its first [frames] frames, if it is longer. */
     fun truncate(frames: Long)
 
-    /** Whether the file can grow past what FAT32 holds ([WavPcmEncoder.canGrowPastFat32]). */
-    fun canGrowPastFat32(): Boolean
+    /** Whether the file can grow past what FAT32 holds ([WavPcmEncoder.canGrowPastFat32]); null if that can't be told. */
+    fun canGrowPastFat32(): Boolean?
 
     /** Writes the sizes into the header and closes the file. */
     fun finish()
@@ -26,10 +25,11 @@ interface WavPart {
  *
  * Past 4 GiB (six hours of 48 kHz stereo) a WAV is RF64 ([WavPcmEncoder]), so a part can be as
  * long as the take; but on a card that may be FAT32, which holds no file of 4 GiB, a longer take
- * goes on in a new part ([partBytes]) if the card turns out to be FAT32: it is tried as the first
- * part is about to be full ([WavPart.canGrowPastFat32]), and an exFAT card keeps the take in one
- * file. A full part is finished on a thread of its own: its header and its closing can wait on
- * the card, which the capture thread must not. And since the WAV is a copy of the sound, not the
+ * goes on in a new part ([partBytes]) if the card is FAT32: what the take knows of it ([card]),
+ * else what the first part finds as it is about to be full ([WavPart.canGrowPastFat32], told to
+ * [card]); an exFAT card keeps the take in one file. The parts are finished and opened on the
+ * capture thread, as every write is: a few directory updates once in hours, which the second of
+ * sound the input holds ([InputReader]) covers. And since the WAV is a copy of the sound, not the
  * video's own, a write that fails (the card removed, say) ends the WAV, keeping what it got, and
  * not the take: [error] says why.
  *
@@ -37,22 +37,22 @@ interface WavPart {
  * @param frameBytes the bytes of one frame (all channels).
  * @param partBytes the most sound one part may hold, in bytes: [FAT32_PART_BYTES] on a card that
  *   may be FAT32, else no limit.
+ * @param card what the take's files know of the card, shared with its MP4.
  */
 class WavTrack(
     private val open: (Int) -> WavPart,
     private val frameBytes: Int,
     partBytes: Long = Long.MAX_VALUE,
+    private val card: CardAnswer = CardAnswer(null),
 ) {
     private var partFrames = partBytes / frameBytes
     private var current: WavPart? = null
     private var framesInPart = 0L
 
-    /** Whether the card has been tried ([WavPart.canGrowPastFat32]): once a take. */
-    private var tried = false
-
-    /** The full part being finished, on a thread of its own; what went wrong finishing one. */
-    private var finishing: Thread? = null
-    @Volatile private var finishError: Throwable? = null
+    init {
+        // A part that can't hold a frame would never be written to: a new one for ever.
+        require(partFrames > 0) { "A part of $partBytes bytes holds no frame of $frameBytes" }
+    }
 
     /** How many parts have been opened. */
     var parts = 0
@@ -79,27 +79,18 @@ class WavTrack(
         while (left > 0) {
             val part = current ?: return
             try {
-                finishError?.let { throw it }
                 if (framesInPart >= partFrames) {
-                    if (!tried) {
-                        tried = true
-                        if (part.canGrowPastFat32()) {
-                            // Not FAT32 after all: one file, RF64 past 4 GiB.
-                            partFrames = Long.MAX_VALUE
-                            continue
-                        }
+                    // Known, or tried now (the take's MP4 may have learnt it hours ago); a
+                    // try that can't tell splits, as on FAT32, and is made again at the next.
+                    val big = card.bigFiles ?: part.canGrowPastFat32()?.also { card.learnt(it) }
+                    if (big == true) {
+                        // Not FAT32 after all: one file, RF64 past 4 GiB.
+                        partFrames = Long.MAX_VALUE
+                        continue
                     }
-                    awaitFinishing() // the one before: hours ago
-                    // Started before the part is let go of: if no thread can be had, fail()
-                    // still has it to finish.
-                    finishing = thread(name = "wav-part-finish", isDaemon = true) {
-                        try {
-                            part.finish()
-                        } catch (t: Throwable) {
-                            finishError = t
-                        }
-                    }
+                    // Let go of first: a part that fails to finish has closed its file.
                     current = null
+                    part.finish()
                     current = open(parts)
                     parts++
                     framesInPart = 0
@@ -125,46 +116,26 @@ class WavTrack(
      * deleted. Throws if the last part can't be finished.
      */
     fun finish(endFrames: Long) {
-        val part = current ?: return awaitFinishingQuietly()
+        val part = current ?: return
         current = null
-        try {
-            if (frames == 0L) {
-                part.abort()
-                return
-            }
-            val partStart = frames - framesInPart
-            when {
-                endFrames < 0 -> part.finish()
-                endFrames <= partStart && parts > 1 -> part.abort()
-                else -> {
-                    part.truncate((endFrames - partStart).coerceAtLeast(0))
-                    part.finish()
-                }
-            }
-        } finally {
-            awaitFinishingQuietly()
+        if (frames == 0L) {
+            part.abort()
+            return
         }
-    }
-
-    /** Waits for the full part being finished, if one is; throws what went wrong finishing it. */
-    private fun awaitFinishing() {
-        finishing?.join()
-        finishing = null
-        finishError?.let { throw it }
-    }
-
-    /** Waits for the full part being finished; what went wrong ends the WAV early ([error]). */
-    private fun awaitFinishingQuietly() {
-        finishing?.join()
-        finishing = null
-        finishError?.let { if (error == null) error = it }
+        val partStart = frames - framesInPart
+        when {
+            endFrames < 0 -> part.finish()
+            endFrames <= partStart && parts > 1 -> part.abort()
+            else -> {
+                part.truncate((endFrames - partStart).coerceAtLeast(0))
+                part.finish()
+            }
+        }
     }
 
     /** Ends the WAV at [t]: the part keeps what it got, or goes if it got nothing. */
     private fun fail(t: Throwable) {
         error = t
-        finishing?.join()
-        finishing = null
         val part = current ?: return
         current = null
         try {
@@ -175,6 +146,6 @@ class WavTrack(
 
     companion object {
         /** The most sound a part on FAT32 holds: the file, header and all, under 4 GiB. */
-        const val FAT32_PART_BYTES = WavPcmEncoder.FAT32_MAX_FILE - WavPcmEncoder.HEADER_BYTES
+        const val FAT32_PART_BYTES = CardFiles.FAT32_MAX_FILE - WavPcmEncoder.HEADER_BYTES
     }
 }

@@ -20,11 +20,13 @@ import java.nio.ByteOrder
  *
  * @param riffLimit the largest size RIFF's 32-bit fields can say, past which the file is RF64:
  *   [RIFF_LIMIT], or less in the tests, which can't write 4 GiB.
+ * @param usableSpace the free space where the file is, which [canGrowPastFat32] wants enough of.
  */
 class WavPcmEncoder internal constructor(
     private val spec: AudioFormatSpec,
     private val outputFile: File,
     private val riffLimit: Long,
+    private val usableSpace: () -> Long = { (outputFile.absoluteFile.parentFile ?: outputFile).usableSpace },
 ) : WavPart {
 
     constructor(spec: AudioFormatSpec, outputFile: File) : this(spec, outputFile, RIFF_LIMIT)
@@ -59,20 +61,22 @@ class WavPcmEncoder internal constructor(
     }
 
     /**
-     * Whether this file can grow past what FAT32 holds ([FAT32_MAX_FILE]), tried by making it that
-     * long and a byte more for a moment, then as it was: Android can't say which file system a
-     * card has, and a removable card is as often exFAT, which holds files of any size, as FAT32,
-     * which refuses. Asked of a part about to reach that size, so it grows by a few bytes at most.
-     * False if the file isn't open.
+     * Whether this file can grow past what FAT32 holds ([CardFiles.FAT32_MAX_FILE]), tried by
+     * making it that long and a byte more for a moment, then as it was ([CardFiles.canGrowPast]):
+     * what the card's mount didn't say. Asked of a part about to reach that size, so it grows by a
+     * few bytes at most. Null if that can't be told: the file isn't open, or the card is too full
+     * for the try ([TRY_FREE_MARGIN_BYTES]).
      */
-    override fun canGrowPastFat32(): Boolean = canGrowPast(FAT32_MAX_FILE)
+    override fun canGrowPastFat32(): Boolean? = canGrowPast(CardFiles.FAT32_MAX_FILE)
 
     /**
-     * Whether this file can be made [limit] and a byte long ([canGrowPastFat32]; less in the
-     * tests, which can't make a file of 4 GiB), leaving it as it was: its length, and where the
-     * next write goes.
+     * [canGrowPastFat32] for a [limit] of the tests' choosing (they can't make a file of 4 GiB),
+     * leaving the file as it was: its length, and where the next write goes.
      */
-    internal fun canGrowPast(limit: Long): Boolean = raf?.let { canGrowPast(it, limit) } ?: false
+    internal fun canGrowPast(limit: Long): Boolean? {
+        val f = raf ?: return null
+        return CardFiles.canGrowPast(f, limit) { growth -> usableSpace() >= growth + TRY_FREE_MARGIN_BYTES }
+    }
 
     override fun write(data: ByteArray, offset: Int, length: Int) {
         val f = raf ?: return
@@ -94,7 +98,6 @@ class WavPcmEncoder internal constructor(
         headerSays = written
     }
 
-
     /**
      * Cuts the sound written so far to its first [frames] frames, if it is longer: a video's WAV
      * ends where its picture does. (Not in the voice recorder's copy.)
@@ -111,9 +114,12 @@ class WavPcmEncoder internal constructor(
     override fun finish() {
         val f = raf ?: return
         try {
-            // The file's own length, not [written]: what really reached the file.
+            // What was written, and no more than reached the file: bytes past it (a try of the
+            // card that couldn't put the file back) aren't sound.
+            val dataBytes = minOf(f.length() - HEADER_BYTES, written)
+            if (f.length() > HEADER_BYTES + dataBytes) f.setLength(HEADER_BYTES + dataBytes)
             f.seek(0)
-            f.write(header(f.length() - HEADER_BYTES))
+            f.write(header(dataBytes))
         } finally {
             f.close()
             raf = null
@@ -139,35 +145,15 @@ class WavPcmEncoder internal constructor(
         /** The largest size RIFF's 32-bit fields can say. */
         const val RIFF_LIMIT = 0xFFFFFFFFL
 
+        /** Free space [canGrowPast] wants beyond the growth: a cluster, exFAT's largest. */
+        private const val TRY_FREE_MARGIN_BYTES = 32L shl 20
+
         /** Whether [dataBytes] of samples make the file too large for RIFF's sizes ([riffLimit]): RF64. */
         private fun needsRf64(dataBytes: Long, riffLimit: Long): Boolean = dataBytes + HEADER_BYTES - 8 > riffLimit
-
-
-        /**
-         * Whether [f] can be made [limit] and a byte long, tried and then put back as it was: its
-         * length, and where its next write goes (`setLength` leaves the position alone unless
-         * it shortens the file past it, which putting it back doesn't). It grows by what lies
-         * between its length and [limit] for that moment: on exFAT those clusters are taken,
-         * and older drivers write zeros into them, so it is asked close to [limit].
-         */
-        internal fun canGrowPast(f: RandomAccessFile, limit: Long): Boolean {
-            val length = f.length()
-            return try {
-                f.setLength(maxOf(length, limit + 1))
-                true
-            } catch (_: java.io.IOException) {
-                false // EFBIG: a FAT32 card (or no room for the bytes, which comes to the same)
-            } finally {
-                try { f.setLength(length) } catch (_: java.io.IOException) {}
-            }
-        }
 
         /** More than 32 bits can say, and a RIFF header's sizes would wrap. */
         private fun checkRiffLimit(riffLimit: Long) =
             require(riffLimit in 0..RIFF_LIMIT) { "riffLimit $riffLimit is past what RIFF can say" }
-
-        /** The most FAT32 holds in one file: 4 GiB less a byte. */
-        const val FAT32_MAX_FILE = 0xFFFFFFFFL
 
         /**
          * The 80-byte header for [dataBytes] of [channels]-channel 16-bit PCM at [sampleRate]:

@@ -209,7 +209,15 @@ class Settings(context: Context) {
         prefs.edit().putStringSet(KEY_UNFINISHED, left).apply()
     }
 
+    /** Whether the card with volume id [id] holds files of 4 GiB, as a take found out; null if none has. */
+    fun cardBigFiles(id: String): Boolean? =
+        if (prefs.contains(KEY_CARD_PREFIX + id)) prefs.getBoolean(KEY_CARD_PREFIX + id, false) else null
+
+    /** Keeps what a take found out about the card [id] ([cardBigFiles]). */
+    fun rememberCard(id: String, bigFiles: Boolean) = prefs.edit().putBoolean(KEY_CARD_PREFIX + id, bigFiles).apply()
+
     companion object {
+        private const val KEY_CARD_PREFIX = "card_big_files_"
         /** Every [Settings]' changes to [unfinishedFiles] one at a time: each reads, then writes the set. */
         private val UNFINISHED_LOCK = Any()
         private const val KEY_UNFINISHED = "unfinished_files"

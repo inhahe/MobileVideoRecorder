@@ -32,6 +32,8 @@ import kotlin.math.min
  *   Asked on the capture thread, when the first sound goes in.
  * @param pauses the take's pauses: the sound captured in one is left out.
  * @param onPartMade told of each WAV part after the first before it is made.
+ * @param card what the take knows of whether its card holds big files (shared with its MP4), or
+ *   null for storage that isn't a removable card.
  */
 class AudioCapture(
     private val spec: AudioFormatSpec,
@@ -44,6 +46,7 @@ class AudioCapture(
     private val aacPrimingFrames: (encoder: String) -> Int,
     private val pauses: Pauses,
     private val onPartMade: (File) -> Unit = {},
+    private val card: CardAnswer? = null,
 ) {
     private val reader = InputReader(spec, initialInput, audioSource, analyzer, initialGainDb, threadName = "audio-capture")
 
@@ -116,9 +119,9 @@ class AudioCapture(
             reader.open()
             aac = AacTrack(spec, muxer, aacPrimingFrames).also { it.start() }
             wav = wavFile?.let { file ->
-                val dir = file.absoluteFile.parentFile ?: file
-                val partBytes = if (SaveFolders.onRemovableStorage(dir)) WavTrack.FAT32_PART_BYTES else Long.MAX_VALUE
-                WavTrack(open = { n -> openWavPart(file, n) }, frameBytes = frameBytes, partBytes = partBytes).also { it.start() }
+                // On the same card as the MP4 (its own folder there, at most).
+                val partBytes = if (card != null && card.bigFiles != true) WavTrack.FAT32_PART_BYTES else Long.MAX_VALUE
+                WavTrack(open = { n -> openWavPart(file, n) }, frameBytes = frameBytes, partBytes = partBytes, card = card ?: CardAnswer(true)).also { it.start() }
             }
         } catch (t: Throwable) {
             releaseAll()

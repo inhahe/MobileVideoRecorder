@@ -556,6 +556,7 @@ class MainActivity : AppCompatActivity() {
                 aacPrimingFrames = { encoder -> AacPrimingStore.frames(settings, spec, encoder) },
                 // Kept until the take ends: what is left if the app dies first (checkUnfinished).
                 onFileMade = { settings.addUnfinished(it) },
+                card = cardAnswerFor(dir),
             ).also { r ->
                 made = r
                 // What failed comes back in the report, from the part that failed.
@@ -725,6 +726,17 @@ class MainActivity : AppCompatActivity() {
         }
         binding.inputRouted.setTextIfChanged(getString(text, routed))
         binding.inputRouted.visibility = View.VISIBLE
+    }
+
+    /**
+     * What is known of whether [dir]'s card holds files of 4 GiB, for a take there
+     * ([CardFiles.answerFor]: its mount, or what an earlier take found); null if [dir] isn't on
+     * a removable card.
+     */
+    private fun cardAnswerFor(dir: File): CardAnswer? {
+        if (!SaveFolders.onRemovableStorage(dir)) return null
+        val path = try { dir.canonicalPath } catch (_: java.io.IOException) { dir.absolutePath }
+        return CardFiles.answerFor(path, CardFiles.readMountInfo(), settings::cardBigFiles, settings::rememberCard)
     }
 
     // --- takes cut off ----------------------------------------------------------

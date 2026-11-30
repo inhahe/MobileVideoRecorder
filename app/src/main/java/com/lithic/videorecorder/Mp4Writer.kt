@@ -185,14 +185,19 @@ object AnnexB {
  * @param maxQueuedBytes how much may wait to be written before a write waits for the disk.
  * @param creationTime when the file was made, in MP4's measure ([mp4Time]): galleries and editors
  *   date the video by it.
+ * @param fat32Limit what FAT32 holds in a file, which [startFat32Probe] tries to grow past:
+ *   [CardFiles.FAT32_MAX_FILE], less in the tests.
+ * @param usableSpace the free space where the file is, which [startFat32Probe] leaves enough of.
  */
 class Mp4Writer(
-    private val file: File,
+    file: File,
     private val rotationDegrees: Int,
     private val fragmentUs: Long = 1_000_000L,
     private val syncEveryFragments: Int = 5,
     maxQueuedBytes: Long = MAX_QUEUED_BYTES,
     private val creationTime: Long = mp4Time(System.currentTimeMillis()),
+    private val fat32Limit: Long = CardFiles.FAT32_MAX_FILE,
+    private val usableSpace: () -> Long = { (file.absoluteFile.parentFile ?: file).usableSpace },
 ) : Mp4Part<Mp4Track> {
 
     private val raf = RandomAccessFile(file, "rw").also { it.setLength(0) }
@@ -465,15 +470,18 @@ class Mp4Writer(
 
     /**
      * Tries, after what is queued before it, whether the file can grow past what FAT32 holds
-     * ([WavPcmEncoder.canGrowPast]). A card's file system can't be read through Android's API,
-     * and exFAT, which most cards over 32 GB are, holds files of any size. Not with too little
-     * free for the moment's growth and a margin: the answer is then no, and the take splits,
-     * rather than run the card out of space while it records.
+     * ([CardFiles.canGrowPast]): what the card's mount didn't say. Not if that would grow the file
+     * by more than [MAX_PROBE_GROWTH_BYTES] (a take cut off during the try must still look cut
+     * off to [Mp4Finish]), nor with too little free space for the growth and a margin, rather
+     * than run the card out of space: then, as when the try can't be made, no answer comes
+     * ([growsPastFat32] stays null), so the take splits and nothing is learnt of the card. A try
+     * that can't put the file back as it was fails the file, as a failed write does.
      */
     override fun startFat32Probe() = disk.submit(0L) {
-        val growth = WavPcmEncoder.FAT32_MAX_FILE + 1 - raf.length()
-        val room = (file.absoluteFile.parentFile ?: file).usableSpace
-        growsPastFat32 = room >= growth + PROBE_FREE_MARGIN_BYTES && WavPcmEncoder.canGrowPast(raf, WavPcmEncoder.FAT32_MAX_FILE)
+        val answer = CardFiles.canGrowPast(raf, fat32Limit) { growth ->
+            growth <= MAX_PROBE_GROWTH_BYTES && usableSpace() >= growth + PROBE_FREE_MARGIN_BYTES
+        }
+        if (answer != null) growsPastFat32 = answer
     }
 
     /** The fragmented header's movie header: no length yet ([Mp4Finish.finalMoov] puts it in). */
@@ -675,8 +683,16 @@ class Mp4Writer(
 
         private val FREE = "free".toByteArray(Charsets.US_ASCII)
 
-        /** Free space to leave beyond the try's growth: the take goes on writing meanwhile. */
+        /** Free space to leave beyond the try's growth: the take's WAV goes on writing meanwhile, and the MP4 after it. */
         private const val PROBE_FREE_MARGIN_BYTES = 256L shl 20
+
+        /**
+         * The most [startFat32Probe] may grow the file by: what [MuxCore.PROBE_MARGIN_BYTES]
+         * leaves, with the fragment held in memory and the index's share it counts, comes to
+         * 100-180 MB. Under [Mp4Finish.MAX_CUT_BYTES], so that a take cut off during the try
+         * still counts as cut off (checked in Mp4WriterTest).
+         */
+        internal const val MAX_PROBE_GROWTH_BYTES = 192L shl 20
 
     }
 }

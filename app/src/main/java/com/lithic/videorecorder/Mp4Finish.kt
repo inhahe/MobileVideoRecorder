@@ -422,10 +422,11 @@ internal object Mp4Finish {
 
     /**
      * The most a take cut off can leave past its last whole sample: its last fragment's samples
-     * (32 MB at most, as [Mp4Writer] writes them) and an index half written (tens of MB for a take
-     * of many hours). More is a damaged size, not a cut.
+     * (32 MB at most, as [Mp4Writer] writes them), an index half written (tens of MB for a take
+     * of many hours), or the growth of a try of the card ([Mp4Writer.MAX_PROBE_GROWTH_BYTES]).
+     * More is a damaged size, not a cut.
      */
-    private const val MAX_CUT_BYTES = 256L shl 20
+    internal const val MAX_CUT_BYTES = 256L shl 20
 
     // Where fields are in this app's version 1 boxes, from the box's start.
     private const val MVHD_TIMESCALE = 28

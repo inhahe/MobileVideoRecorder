@@ -68,7 +68,8 @@ videos came out silent while Voice Recorder recorded the same mic fine.
   offers to finish it into an ordinary MP4, its WAV likewise, keeping everything of it that
   reached the storage.
 - **Long takes:** one file, however long. On an SD card that can't hold a file of 4 GB (FAT32: the
-  app tries as the take nears it; exFAT cards, most over 32 GB, keep it one file), a
+  app reads which the card is as the take starts, or else tries as the take nears 4 GB, and
+  remembers each card's answer; exFAT cards, most over 32 GB, keep it one file), a
   longer take goes on in `<name>_part2.mp4`, `_part3`, ..., each starting on a keyframe, so nothing
   is lost and the parts join cleanly in an editor.
 - **Storage running out:** the recording is stopped and saved while there is still room to finish

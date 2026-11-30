@@ -6,7 +6,9 @@ Open bugs, limits and debt, each with where it lives and what fixing it would ta
   sessions, the encoders, the muxing and above all the sync need recordings on the phone (see
   `design.md`, *Checking a build on the phone*, for the list). Until then treat it as unproven.
   Splitting at 4 GB can only be seen on a FAT32 card (check 9), and the gap filling only when the
-  input really loses sound.
+  input really loses sound. Whether the app's own mount table lists the card (`CardFiles`,
+  `/mnt/media_rw/<id>`) is what check 9 finds first: if it doesn't, every card is learnt by the
+  try, once per card.
 
 - **Recording ends when the app leaves the screen.** Android takes the camera from an app that isn't
   in front, so a call or a press of Home stops the video (it is saved). A foreground service of

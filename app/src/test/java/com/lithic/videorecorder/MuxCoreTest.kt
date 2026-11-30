@@ -172,11 +172,12 @@ class MuxCoreTest {
     }
 
     /** A core whose files are full after two 100-byte samples (each counts 132 with its index share). */
-    private fun smallFiles(): MuxCore<String> {
+    private fun smallFiles(card: CardAnswer = CardAnswer(null)): MuxCore<String> {
         return MuxCore(
             openPart = { n -> assertEquals(parts.size, n); FakePart().also { parts.add(it) } },
             frameUs = frameUs,
             partLimitBytes = MuxCore.PART_MARGIN_BYTES + 250,
+            card = card,
         )
     }
 
@@ -260,14 +261,14 @@ class MuxCoreTest {
         }
         // Not before the file is within PROBE_MARGIN_BYTES of its limit: 84 MB of the 100 left.
         assertTrue("asked after $written MB", written >= 84)
-        assertEquals(MuxCore.PART_MARGIN_BYTES + (16L shl 20), MuxCore.PROBE_MARGIN_BYTES)
     }
 
     @Test
     fun aFat32CardOrNoAnswerSplitsAsBefore() {
         for (answer in listOf(false, null)) {
             parts.clear()
-            val core = smallFiles()
+            val card = CardAnswer(null)
+            val core = smallFiles(card)
             core.setVideoFormat("v")
             core.noAudio()
             core.writeVideo(data(), 0, keyFrame = true)
@@ -276,7 +277,73 @@ class MuxCoreTest {
             core.writeVideo(data(), 66_666, keyFrame = true)
             assertEquals("$answer", 2, parts.size)
             assertEquals(0, parts[1].probes) // the card is asked once a take
+            assertEquals("what was found is the card's", answer, card.bigFiles)
         }
+    }
+
+    /** A take of picture alone in [smallFiles], its first keyframe written: the card asked. */
+    private fun takeOnACard(card: CardAnswer = CardAnswer(null)): MuxCore<String> = smallFiles(card).apply {
+        setVideoFormat("v")
+        noAudio()
+        writeVideo(data(), 0, keyFrame = true)
+    }
+
+    @Test
+    fun aYesThatComesOnceTheSplitIsDueCallsItOff() {
+        val core = takeOnACard()
+        core.writeVideo(data(), 33_333, keyFrame = false) // the split falls due, no answer yet
+        parts[0].grows = true
+        repeat(10) { core.writeVideo(data(), 33_333L * (it + 2), keyFrame = true) }
+        assertEquals(1, parts.size)
+    }
+
+    @Test
+    fun aYesThatComesAfterTheSplitKeepsTheRestInOneFile() {
+        val core = takeOnACard()
+        core.writeVideo(data(), 33_333, keyFrame = false)
+        core.writeVideo(data(), 66_666, keyFrame = true) // split: still no answer
+        assertEquals(2, parts.size)
+        parts[0].grows = true
+        repeat(10) { core.writeVideo(data(), 33_333L * (it + 3), keyFrame = true) }
+        assertEquals(2, parts.size)
+    }
+
+    @Test
+    fun aCardKnownToHoldBigFilesIsNotAsked() {
+        // Its mount said so, or an earlier take found out.
+        val core = takeOnACard(CardAnswer(true))
+        repeat(10) { core.writeVideo(data(), 33_333L * (it + 1), keyFrame = true) }
+        assertEquals(1, parts.size)
+        assertEquals(0, parts[0].probes)
+    }
+
+    @Test
+    fun aCardTheWavFindsHoldsBigFilesStopsTheSplit() {
+        val card = CardAnswer(null)
+        val core = takeOnACard(card)
+        core.writeVideo(data(), 33_333, keyFrame = false)
+        card.learnt(true) // the WAV's part was full first, and tried the card
+        repeat(10) { core.writeVideo(data(), 33_333L * (it + 2), keyFrame = true) }
+        assertEquals(1, parts.size)
+    }
+
+    @Test
+    fun aCardKnownToBeFat32IsNotAskedAndSplits() {
+        val core = takeOnACard(CardAnswer(false))
+        core.writeVideo(data(), 33_333, keyFrame = false)
+        core.writeVideo(data(), 66_666, keyFrame = true)
+        assertEquals(2, parts.size)
+        assertEquals(0, parts[0].probes)
+    }
+
+    @Test
+    fun whatTheFileFindsIsRememberedForTheCard() {
+        val remembered = ArrayList<Boolean>()
+        val card = CardAnswer(null) { remembered.add(it) }
+        val core = takeOnACard(card)
+        parts[0].grows = true
+        repeat(10) { core.writeVideo(data(), 33_333L * (it + 1), keyFrame = true) }
+        assertEquals(listOf(true), remembered)
     }
 
     @Test

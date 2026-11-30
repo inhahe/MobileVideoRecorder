@@ -21,7 +21,7 @@ import java.nio.ByteBuffer
  * The file is written by [Mp4Writer]: fragmented as it goes, so a take cut off by a crash or a
  * dead battery still plays (all but its last seconds: see [Mp4Writer]), and an ordinary MP4 once
  * finished. A take
- * longer than one file can hold here ([fileSizeLimit]: on a card that may be FAT32) goes on in
+ * longer than one file can hold here (on a FAT32 card: [CardFiles]) goes on in
  * `<name>_part2.mp4`, `_part3`, ..., from a keyframe: [files] lists them.
  *
  * @param file where the MP4 goes: made by [checkWritable], written once the first samples are ready.
@@ -30,6 +30,8 @@ import java.nio.ByteBuffer
  * @param pauses the take's pauses, shared with the sound: the picture captured in one is left out.
  * @param requestKeyframe asks the video encoder for a keyframe ([PictureGate]).
  * @param onPartMade told of each part after the first (`<name>_part2.mp4`, ...) before it is made.
+ * @param card what the take knows of whether its card holds big files (shared with its WAV), or
+ *   null for storage that isn't a removable card, which has no limit.
  */
 class AvMuxer(
     private val file: File,
@@ -38,6 +40,7 @@ class AvMuxer(
     pauses: Pauses,
     requestKeyframe: () -> Unit,
     private val onPartMade: (File) -> Unit = {},
+    card: CardAnswer? = null,
 ) {
 
     private val lock = Object()
@@ -47,7 +50,9 @@ class AvMuxer(
     private val core = MuxCore(
         openPart = { n -> Mp4Writer(partFile(n), orientationHint) },
         frameUs = frameUs,
-        partLimitBytes = fileSizeLimit(file.absoluteFile.parentFile ?: file),
+        // A card may be FAT32, whose files stop short of 4 GiB, until it is known not to be.
+        partLimitBytes = if (card != null) CardFiles.FAT32_MAX_FILE else Long.MAX_VALUE,
+        card = card ?: CardAnswer(true),
     )
 
     /** The files the take has been written to, in order: [file], then any parts after it. */
@@ -196,15 +201,5 @@ class AvMuxer(
             partFiles.add(part)
         }
         return partFiles[n]
-    }
-
-    companion object {
-        /**
-         * How large one MP4 may grow in [dir]. [Mp4Writer] has 64-bit offsets, so only the file
-         * system limits it: a removable card may be FAT32, whose files stop short of 4 GiB
-         * (whether it is can't be read through Android's API: the take tries, nearing it, and
-         * goes on in one file on exFAT). Elsewhere there's no limit worth the name.
-         */
-        fun fileSizeLimit(dir: File): Long = if (SaveFolders.onRemovableStorage(dir)) WavPcmEncoder.FAT32_MAX_FILE else Long.MAX_VALUE
     }
 }

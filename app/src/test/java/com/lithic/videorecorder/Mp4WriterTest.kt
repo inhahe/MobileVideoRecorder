@@ -2,6 +2,7 @@ package com.lithic.videorecorder
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -101,9 +102,19 @@ class Mp4WriterTest {
     private fun frame(n: Int, key: Boolean, size: Int = 100): ByteArray =
         byteArrayOf(0, 0, 0, 1, if (key) 0x65 else 0x41) + ByteArray(size) { (n + it).toByte() }
 
-    /** Writes [seconds] of 30 fps picture (a keyframe a second) and 48 kHz sound; [finish] or not. */
-    private fun write(file: File, seconds: Int, finish: Boolean, rotation: Int = 0): Mp4Writer {
-        val w = Mp4Writer(file, rotation)
+    /**
+     * Writes [seconds] of 30 fps picture (a keyframe a second) and 48 kHz sound with the writer
+     * [made] makes for [file]; [finish] or not. [midway] is done with it halfway through the picture.
+     */
+    private fun write(
+        file: File,
+        seconds: Int,
+        finish: Boolean,
+        rotation: Int = 0,
+        made: (File) -> Mp4Writer = { Mp4Writer(it, rotation) },
+        midway: (Mp4Writer) -> Unit = {},
+    ): Mp4Writer {
+        val w = made(file)
         val v = w.addTrack(video)
         val a = w.addTrack(audio)
         w.start()
@@ -115,6 +126,7 @@ class Mp4WriterTest {
             val vPts = vi * 1_000_000L / 30
             val aPts = ai * 1024L * 1_000_000L / 48_000
             if (vi < frames && (ai >= sounds || vPts <= aPts)) {
+                if (vi == frames / 2) midway(w)
                 w.write(v, ByteBuffer.wrap(frame(vi, key = vi % 30 == 0)), vPts, vi % 30 == 0)
                 vi++
             } else {
@@ -218,6 +230,55 @@ class Mp4WriterTest {
         assertEquals(360, ByteBuffer.wrap(bytes, stsz + 16, 4).int)
         val (stss, _) = find(bytes, trakStart + 8, trakEnd, "mdia", "minf", "stbl", "stss")!!
         assertEquals(1, ByteBuffer.wrap(bytes, stss + 12, 4).int)
+    }
+
+    // --- the card's try (startFat32Probe) ---------------------------------------------------------
+
+    private val tryTime = Mp4Writer.mp4Time(1_700_000_000_000L)
+
+    /** A writer whose card's try is made against a limit of [limit], with [free] bytes free. */
+    private fun trying(limit: Long, free: Long): (File) -> Mp4Writer =
+        { Mp4Writer(it, 0, creationTime = tryTime, fat32Limit = limit, usableSpace = { free }) }
+
+    /** The take [write] makes in [file] with [made]'s writer, the card tried halfway; what the try found. */
+    private fun tried(file: File, made: (File) -> Mp4Writer): Boolean? {
+        var asked: Mp4Writer? = null
+        write(file, seconds = 3, finish = true, made = made, midway = { it.startFat32Probe(); asked = it })
+        return asked!!.growsPastFat32
+    }
+
+    @Test
+    fun theCardsTryLeavesTheTakeAsItWouldHaveBeen() {
+        val plain = tmp.newFile("plain.mp4")
+        write(plain, seconds = 3, finish = true, made = { Mp4Writer(it, 0, creationTime = tryTime) })
+        val file = tmp.newFile("tried.mp4")
+        // The temporary folder's disk holds files past the limit.
+        assertEquals(true, tried(file, trying(limit = 4L shl 20, free = Long.MAX_VALUE)))
+        // Every sample where it would have been, and no byte more.
+        assertArrayEquals(plain.readBytes(), file.readBytes())
+    }
+
+    @Test
+    fun withTooLittleRoomTheCardIsNotTried() {
+        // No answer: the take splits, and nothing is learnt of the card.
+        assertNull(tried(tmp.newFile("full.mp4"), trying(limit = 4L shl 20, free = 0)))
+    }
+
+    @Test
+    fun aTryThatWouldGrowTheFileTooFarIsNotMade() {
+        val limit = Mp4Writer.MAX_PROBE_GROWTH_BYTES + (1L shl 20)
+        assertNull(tried(tmp.newFile("far.mp4"), trying(limit, free = Long.MAX_VALUE)))
+    }
+
+    @Test
+    fun aTakeCutOffDuringTheCardsTryIsStillCutOff() {
+        // The app dies with the file grown as far as a try may grow it: zeros past the take.
+        val file = tmp.newFile("cut-mid-try.mp4")
+        write(file, seconds = 3, finish = false).release()
+        RandomAccessFile(file, "rw").use { it.setLength(it.length() + Mp4Writer.MAX_PROBE_GROWTH_BYTES) }
+        assertEquals(FileState.CUT_OFF, Mp4Finish.inspect(file))
+        assertEquals(FileState.CUT_OFF, Mp4Finish.finish(file))
+        assertEquals(FileState.FINISHED, Mp4Finish.inspect(file))
     }
 
     // --- finishing a take cut off -----------------------------------------------------------------
