@@ -211,9 +211,11 @@ class VideoRecording(
 
         /**
          * Finishes the take in progress when the app is about to die of an uncaught exception,
-         * on any thread, before Android's own handler ends the process. An MP4's index is
-         * written only when its take ends, and without one none of it plays: a crash an hour in
-         * would lose the hour. (The WAV is readable as it is.) Installed once.
+         * on any thread, before Android's own handler ends the process. A take cut off plays up
+         * to its last whole fragment ([Mp4Writer]), but loses the fragment being gathered and
+         * the sound held back, and stays a fragmented MP4, which not every editor or player
+         * takes (some can't seek in it); finished, it is whole and ordinary. (The WAV is
+         * readable either way.) Installed once.
          *
          * Where the crashed thread is one [stop] waits for (capture, the encoder, the camera's),
          * the take is finished on a thread of its own, and the crashed one let end. Anywhere else

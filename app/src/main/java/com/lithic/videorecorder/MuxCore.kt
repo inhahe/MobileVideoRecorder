@@ -17,11 +17,22 @@ interface Mp4Part<F> {
     /** Writes [data] (from its position to its limit) as one sample of [track], at [ptsUs] in this file. */
     fun write(track: Int, data: ByteBuffer, ptsUs: Long, keyFrame: Boolean)
 
-    /** Ends the file, writing its index (without which nothing in it plays); throws if it can't. */
+    /**
+     * Ends the file: it is to end with its index, which makes it an ordinary MP4. That may be
+     * written in the background, after the samples: [release] waits for it. Throws what is
+     * already known to have gone wrong.
+     */
     fun stop()
 
+    /**
+     * Waits for the file to be written (and, after [stop], ended), and lets go of it; throws what
+     * went wrong writing it. Called once, last, whether or not [start] or [stop] were.
+     */
     fun release()
 }
+
+/** The bytes from this buffer's position to its limit, copied; the buffer itself is left as it was. */
+internal fun ByteBuffer.copyRemaining(): ByteArray = ByteArray(remaining()).also { duplicate().get(it) }
 
 /**
  * How a take's encoded picture and sound go into its MP4 files, in the take's time (microseconds
@@ -37,7 +48,9 @@ interface Mp4Part<F> {
  *   ends with both: the camera stops a moment before the sound does.
  * - A file nearing [partLimitBytes] ends at the next keyframe, and the take goes on in a new file
  *   from that keyframe, each file's times counting from its own start. The sound before the
- *   keyframe's time goes to the old file, which stays open until the sound has passed it.
+ *   keyframe's time goes to the old file, which stays open until the sound has passed it. A file
+ *   ended mid-take is finished in the background ([Mp4Part.stop]), on whichever thread ended it
+ *   (the sound's, often, which must not wait), and let go of by [finish].
  *
  * @param openPart opens file number `n` of the take, from 0 (a take that never starts leaves
  *   none).
@@ -79,6 +92,8 @@ class MuxCore<F>(
     private var finished = false
     /** What went wrong ending a file mid-take; thrown by [finish]. */
     private var partError: Throwable? = null
+    /** Files ended, still to be let go of: by [finish], which waits for them to be written. */
+    private val ended = ArrayList<Part<F>>()
 
     /**
      * Why the first file couldn't be opened: thrown again by whatever would open it, rather than
@@ -127,7 +142,7 @@ class MuxCore<F>(
         videoEndUs = maxOf(videoEndUs, ptsUs)
         val p = current
         if (p == null) {
-            val copy = copyOf(data)
+            val copy = data.copyRemaining()
             heldVideo.addLast(Sample(copy, ptsUs, keyFrame))
             heldVideoBytes += copy.size
             startIfReady()
@@ -144,15 +159,16 @@ class MuxCore<F>(
     fun writeAudio(data: ByteBuffer, ptsUs: Long) {
         if (finished || ptsUs < 0 || soundAbandoned) return
         if (current != null && !withAudio) return // started with the picture alone
-        heldAudio.addLast(Sample(copyOf(data), ptsUs, keyFrame = false))
+        heldAudio.addLast(Sample(data.copyRemaining(), ptsUs, keyFrame = false))
         startIfReady()
         flushAudio(endUs = null)
     }
 
     /**
      * Writes what is held (starting the first file, with whatever tracks there are, if it hadn't
-     * started), leaves out the sound past the picture's end, and ends the files. Returns whether
-     * they hold a picture; throws if one couldn't be finished. Calls after the first do nothing.
+     * started), leaves out the sound past the picture's end, ends the files and waits for them to
+     * be written. Returns whether they hold a picture; throws if one couldn't be finished. Calls
+     * after the first do nothing.
      */
     fun finish(): Boolean {
         if (finished) return current != null && hasVideo
@@ -167,6 +183,10 @@ class MuxCore<F>(
             closing?.let { endPart(it) }
             closing = null
             current?.let { endPart(it) }
+            for (p in ended) {
+                try { p.file.release() } catch (t: Throwable) { if (partError == null) partError = t }
+            }
+            ended.clear()
         }
         partError?.let { throw it }
         return current != null && hasVideo
@@ -229,15 +249,17 @@ class MuxCore<F>(
         if (withAudio) closing = old else endPart(old)
     }
 
-    /** Ends [part]'s file; a failure is kept for [finish] to throw, and the take goes on. */
+    /**
+     * Ends [part]'s file, without waiting for it to be written: [finish] waits, and lets go of it.
+     * A failure is kept for [finish] to throw, and the take goes on.
+     */
     private fun endPart(part: Part<F>) {
         try {
             part.file.stop()
         } catch (t: Throwable) {
             if (partError == null) partError = t
-        } finally {
-            try { part.file.release() } catch (_: Throwable) {}
         }
+        ended.add(part)
     }
 
     /**
@@ -274,12 +296,6 @@ class MuxCore<F>(
             if (s.ptsUs < cur.startUs) continue
             cur.write(cur.audioTrack, ByteBuffer.wrap(s.data), s.ptsUs, keyFrame = false)
         }
-    }
-
-    private fun copyOf(data: ByteBuffer): ByteArray {
-        val copy = ByteArray(data.remaining())
-        data.duplicate().get(copy)
-        return copy
     }
 
     companion object {

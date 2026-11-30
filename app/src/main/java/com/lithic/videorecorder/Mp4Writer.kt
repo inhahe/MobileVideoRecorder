@@ -20,44 +20,88 @@ sealed class Mp4Track {
 /** H.264 in Annex B form (NAL units after start codes), as encoders put it out. */
 object AnnexB {
 
-    /** The NAL units in [data], without their start codes. Data before the first start code is ignored. */
-    fun nals(data: ByteArray): List<ByteArray> {
-        val starts = ArrayList<Int>() // where each NAL unit's bytes begin
-        val ends = ArrayList<Int>() // where the start code before each begins
-        var i = 0
-        while (i + 2 < data.size) {
-            if (data[i].toInt() == 0 && data[i + 1].toInt() == 0 && data[i + 2].toInt() == 1) {
-                val codeStart = if (i > 0 && data[i - 1].toInt() == 0) i - 1 else i
-                ends.add(codeStart)
-                starts.add(i + 3)
-                i += 3
-            } else {
-                i++
+    /**
+     * Where the NAL units in [data] are, from its position to its limit, without their start
+     * codes: (start, end) index pairs, one after the other. Data before the first start code is
+     * ignored. One pass, reading the buffer in place.
+     */
+    private fun ranges(data: ByteBuffer): IntList {
+        val bounds = IntList(16)
+        val from = data.position()
+        val to = data.limit()
+        var start = -1 // where the NAL unit being passed over began
+        var i = from
+        while (i + 2 < to) {
+            val third = data.get(i + 2).toInt() and 0xFF
+            when {
+                // No start code (00 00 01) can begin at i, i+1 or i+2.
+                third > 1 -> i += 3
+                third == 1 && data.get(i).toInt() == 0 && data.get(i + 1).toInt() == 0 -> {
+                    // A four-byte start code has one more zero first.
+                    val codeStart = if (i > from && data.get(i - 1).toInt() == 0) i - 1 else i
+                    if (start >= 0) {
+                        bounds.add(start)
+                        bounds.add(codeStart)
+                    }
+                    start = i + 3
+                    i += 3
+                }
+                else -> i++
             }
         }
-        return starts.indices.map { k ->
-            val end = if (k + 1 < starts.size) ends[k + 1] else data.size
-            data.copyOfRange(starts[k], end)
+        if (start >= 0) {
+            bounds.add(start)
+            bounds.add(to)
         }
+        return bounds
+    }
+
+    /** The NAL units in [data], without their start codes. Data before the first start code is ignored. */
+    fun nals(data: ByteArray): List<ByteArray> {
+        val r = ranges(ByteBuffer.wrap(data))
+        return (0 until r.size / 2).map { k -> data.copyOfRange(r[2 * k], r[2 * k + 1]) }
     }
 
     /** A NAL unit's type (5 a keyframe's slice, 7 an SPS, 8 a PPS, 9 an access unit delimiter). */
     fun type(nal: ByteArray): Int = nal[0].toInt() and 0x1F
 
     /**
-     * [sample] (Annex B) as an MP4 sample: each NAL unit after a 4-byte length. The parameter sets
-     * and access unit delimiters are left out: the track's avcC holds the former, and the latter
-     * have no place in MP4.
+     * [sample] (Annex B, from its position to its limit; left as it is) as an MP4 sample: each NAL
+     * unit after a 4-byte length. The parameter sets and access unit delimiters are left out: the
+     * track's avcC holds the former, and the latter have no place in MP4. Copies the sample once,
+     * straight into its MP4 form: at 4K that is a quarter of a megabyte a frame.
      */
-    fun toMp4Sample(sample: ByteArray): ByteArray {
-        val kept = nals(sample).filter { it.isNotEmpty() && type(it) !in setOf(7, 8, 9) }
-        val out = ByteBuffer.allocate(kept.sumOf { 4 + it.size })
-        for (nal in kept) {
-            out.putInt(nal.size)
-            out.put(nal)
+    fun toMp4Sample(sample: ByteBuffer): ByteArray {
+        val r = ranges(sample)
+        fun kept(k: Int): Boolean {
+            val start = r[2 * k]
+            if (r[2 * k + 1] <= start) return false
+            val type = sample.get(start).toInt() and 0x1F
+            return type != SPS && type != PPS && type != AUD
         }
-        return out.array()
+        var total = 0
+        for (k in 0 until r.size / 2) if (kept(k)) total += 4 + r[2 * k + 1] - r[2 * k]
+        val out = ByteArray(total)
+        val source = sample.duplicate()
+        var at = 0
+        for (k in 0 until r.size / 2) {
+            if (!kept(k)) continue
+            val length = r[2 * k + 1] - r[2 * k]
+            out[at] = (length ushr 24).toByte()
+            out[at + 1] = (length ushr 16).toByte()
+            out[at + 2] = (length ushr 8).toByte()
+            out[at + 3] = length.toByte()
+            source.clear()
+            source.position(r[2 * k])
+            source.get(out, at + 4, length)
+            at += 4 + length
+        }
+        return out
     }
+
+    private const val SPS = 7
+    private const val PPS = 8
+    private const val AUD = 9
 }
 
 /**
@@ -73,21 +117,32 @@ object AnnexB {
  * left is an ordinary MP4 with its samples in many `mdat` boxes. The order keeps it playable
  * throughout: until the first `moov` is turned, readers use it and the fragments.
  *
+ * The file is written on a thread of its own ([WriteQueue]), so the threads handing it samples
+ * never wait for the disk, which may stall for seconds (a slow card, a push to it): [AvMuxer]
+ * calls this under the lock that both the picture's and the sound's threads take, and the sound's
+ * must keep reading the microphone. [stop] hands the ending to that thread too; [release] waits
+ * for it.
+ *
  * Called the way [Mp4Part] says, from one thread at a time ([AvMuxer] holds its lock).
  *
  * @param rotationDegrees how far players should turn the picture, clockwise: 0, 90, 180 or 270.
  * @param fragmentUs the picture a fragment holds, at least (it ends at the next keyframe after).
  * @param syncEveryFragments how many fragments are written between pushes to the disk itself.
+ * @param maxQueuedBytes how much may wait to be written before a write waits for the disk.
  */
 class Mp4Writer(
     file: File,
     private val rotationDegrees: Int,
     private val fragmentUs: Long = 1_000_000L,
     private val syncEveryFragments: Int = 5,
+    maxQueuedBytes: Long = MAX_QUEUED_BYTES,
 ) : Mp4Part<Mp4Track> {
 
     private val raf = RandomAccessFile(file, "rw").also { it.setLength(0) }
     private val channel: FileChannel = raf.channel
+    private val disk = WriteQueue("mp4-writer", maxQueuedBytes)
+    /** Where the next bytes appended will be in the file, once [disk] has written what is before them. */
+    private var position = 0L
     private val tracks = ArrayList<TrackState>()
     private var started = false
     private var stopped = false
@@ -139,8 +194,8 @@ class Mp4Writer(
             u32(0x200)
             for (brand in listOf("isom", "iso2", "iso5", "iso6", "avc1", "mp41")) fourcc(brand)
         }
-        writeAll(out)
-        moovOffset = channel.position()
+        append(out)
+        moovOffset = position
         val moov = Boxes()
         moov.box("moov") {
             movieHeader(durationMs = 0)
@@ -156,15 +211,16 @@ class Mp4Writer(
                 }
             }
         }
-        writeAll(moov)
-        channel.force(false)
+        append(moov)
+        force()
     }
 
     override fun write(track: Int, data: ByteBuffer, ptsUs: Long, keyFrame: Boolean) {
         check(started && !stopped) { "sample outside start..stop" }
+        // The disk failed a moment ago: the take must hear of it, as it would have at once.
+        disk.rethrow()
         val t = tracks[track]
-        val raw = ByteArray(data.remaining()).also { data.duplicate().get(it) }
-        val bytes = if (t.video) AnnexB.toMp4Sample(raw) else raw
+        val bytes = if (t.video) AnnexB.toMp4Sample(data) else data.copyRemaining()
         val ticks = t.ticks(ptsUs)
         if (t.firstTicks < 0) t.firstTicks = ticks
         if (t.video && keyFrame && fragmentDue(t, ptsUs)) writeFragment(videoNext = ticks, final = false)
@@ -245,7 +301,7 @@ class Mp4Writer(
             offsets[k] = at
             at += run.samples.sumOf { it.data.size }
         }
-        val fragmentStart = channel.position()
+        val fragmentStart = position
         val mdatSize = 8L + runs.sumOf { r -> r.samples.sumOf { it.data.size.toLong() } }
         val head = moof(offsets)
         head.u32(mdatSize.toInt())
@@ -253,7 +309,7 @@ class Mp4Writer(
         val buffers = ArrayList<ByteBuffer>()
         buffers.add(head.toBuffer())
         runs.forEach { run -> run.samples.forEach { buffers.add(ByteBuffer.wrap(it.data)) } }
-        writeAll(buffers.toTypedArray())
+        append(buffers.toTypedArray())
         moofOffsets.add(fragmentStart)
         runs.forEachIndexed { k, run ->
             val t = run.t
@@ -264,15 +320,18 @@ class Mp4Writer(
                 t.durations.add(run.durations[i])
                 if (!t.video || s.key) t.syncSamples.add(t.sizes.size)
             }
-            repeat(run.samples.size) { t.pendingBytes -= t.pending.removeAt(0).data.size }
+            t.pendingBytes -= run.samples.sumOf { it.data.size.toLong() }
+            t.pending.subList(0, run.samples.size).clear()
         }
-        if (fragments % syncEveryFragments == 0) channel.force(false)
+        if (fragments % syncEveryFragments == 0) force()
     }
 
     /**
      * Ends the file: the samples still held as a last fragment, then the whole index at the end,
-     * then the fragmented header and the fragments' own indexes turned into `free` boxes. Throws
-     * if it can't; until the first `moov` is turned, the file stays a playable fragmented MP4.
+     * then the fragmented header and the fragments' own indexes turned into `free` boxes. All of
+     * it is written in the background, after what came before: [release] waits for it, and
+     * throws what went wrong. Until the first `moov` is turned, the file stays a playable
+     * fragmented MP4.
      */
     override fun stop() {
         check(started) { "stop without start" }
@@ -284,29 +343,50 @@ class Mp4Writer(
             movieHeader(durationMs = tracks.maxOf { movieDurationMs(it) })
             for (t in tracks) trak(t, final = true)
         }
-        writeAll(moov)
-        channel.force(false)
+        append(moov)
+        force()
         markFree(moovOffset)
-        channel.force(false)
+        force()
         for (i in 0 until moofOffsets.size) markFree(moofOffsets[i])
-        channel.force(false)
+        force()
+        disk.finish()
     }
 
+    /**
+     * Waits for everything handed to the disk to be written, then closes the file; throws what
+     * went wrong writing it. A file not [stop]ped (the take failed) keeps what was written: its
+     * fragments play.
+     */
     override fun release() {
-        try { channel.close() } catch (_: Throwable) {}
-        try { raf.close() } catch (_: Throwable) {}
+        try {
+            disk.finish()
+            disk.await()
+        } finally {
+            try { channel.close() } catch (_: Throwable) {}
+            try { raf.close() } catch (_: Throwable) {}
+        }
     }
 
     /** Turns the box at [offset] into a `free` box, which readers skip. */
     private fun markFree(offset: Long) {
-        channel.write(ByteBuffer.wrap("free".toByteArray(Charsets.US_ASCII)), offset + 4)
+        val type = ByteBuffer.wrap(FREE)
+        disk.submit(type.remaining().toLong()) {
+            var at = offset + 4
+            while (type.hasRemaining()) at += channel.write(type, at)
+        }
     }
 
-    private fun writeAll(out: Boxes) = writeAll(arrayOf(out.toBuffer()))
+    private fun append(out: Boxes) = append(arrayOf(out.toBuffer()))
 
-    private fun writeAll(buffers: Array<ByteBuffer>) {
-        while (buffers.any { it.hasRemaining() }) channel.write(buffers)
+    /** Appends [buffers] (kept, not copied, until written) to the file, after everything before. */
+    private fun append(buffers: Array<ByteBuffer>) {
+        val bytes = buffers.sumOf { it.remaining().toLong() }
+        position += bytes
+        disk.submit(bytes) { while (buffers.any { it.hasRemaining() }) channel.write(buffers) }
     }
+
+    /** Pushes what is written so far to the disk itself, after it is written. */
+    private fun force() = disk.submit(0L) { channel.force(false) }
 
     /** The track's length in the movie's timescale (milliseconds), its start offset included. */
     private fun movieDurationMs(t: TrackState): Long = (t.firstTicks.coerceAtLeast(0) + t.durations.sum()) * 1000L / t.timescale
@@ -537,6 +617,14 @@ class Mp4Writer(
         /** A fragment ends at the next keyframe past this much data, however short. */
         private const val MAX_FRAGMENT_BYTES = 32L shl 20
 
+        /**
+         * How much may wait to be written: several seconds of the highest bitrate (100 Mbit/s is
+         * 12.5 MB a second), enough for a slow card's stalls.
+         */
+        private const val MAX_QUEUED_BYTES = 64L shl 20
+
+        private val FREE = "free".toByteArray(Charsets.US_ASCII)
+
         private const val TFHD_DEFAULT_BASE_IS_MOOF = 0x020000
         /** trun: data offset, and each sample's duration, size and flags. */
         private const val TRUN_FLAGS = 0x000001 or 0x000100 or 0x000200 or 0x000400
@@ -627,8 +715,8 @@ internal class Boxes {
 }
 
 /** A growable list of ints without boxing. */
-internal class IntList {
-    private var a = IntArray(256)
+internal class IntList(capacity: Int = 256) {
+    private var a = IntArray(maxOf(capacity, 1))
     var size = 0
         private set
 

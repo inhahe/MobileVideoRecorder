@@ -19,7 +19,8 @@ import java.nio.ByteBuffer
  * timestamp minus the first frame's.
  *
  * The file is written by [Mp4Writer]: fragmented as it goes, so a take cut off by a crash or a
- * dead battery still plays to about a second before, and an ordinary MP4 once finished. A take
+ * dead battery still plays (all but its last seconds: see [Mp4Writer]), and an ordinary MP4 once
+ * finished. A take
  * longer than one file can hold here ([fileSizeLimit]: on a card that may be FAT32) goes on in
  * `<name>_part2.mp4`, `_part3`, ..., from a keyframe: [files] lists them.
  *
@@ -95,7 +96,7 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
 
     /** The H.264 track [format] (an encoder's output format) describes: its size and parameter sets. */
     private fun videoTrack(format: MediaFormat): Mp4Track.Video {
-        val nals = listOf("csd-0", "csd-1").flatMap { key -> format.getByteBuffer(key)?.let { AnnexB.nals(bytesOf(it)) }.orEmpty() }
+        val nals = listOf("csd-0", "csd-1").flatMap { key -> format.getByteBuffer(key)?.let { AnnexB.nals(it.copyRemaining()) }.orEmpty() }
         val sps = nals.filter { it.isNotEmpty() && AnnexB.type(it) == 7 }
         val pps = nals.filter { it.isNotEmpty() && AnnexB.type(it) == 8 }
         check(sps.isNotEmpty() && pps.isNotEmpty()) { "the H.264 encoder gave no parameter sets" }
@@ -104,12 +105,10 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
 
     /** The AAC track [format] (the encoder's output format) describes. */
     private fun audioTrack(format: MediaFormat): Mp4Track.Audio {
-        val config = format.getByteBuffer("csd-0")?.let { bytesOf(it) } ?: error("the AAC encoder gave no codec config")
+        val config = format.getByteBuffer("csd-0")?.copyRemaining() ?: error("the AAC encoder gave no codec config")
         val bitrate = if (format.containsKey(MediaFormat.KEY_BIT_RATE)) format.getInteger(MediaFormat.KEY_BIT_RATE) else 0
         return Mp4Track.Audio(format.getInteger(MediaFormat.KEY_SAMPLE_RATE), format.getInteger(MediaFormat.KEY_CHANNEL_COUNT), config, bitrate)
     }
-
-    private fun bytesOf(buffer: ByteBuffer): ByteArray = ByteArray(buffer.remaining()).also { buffer.duplicate().get(it) }
 
     /** The sound will have no samples after all: start with the picture alone rather than wait. */
     fun noAudio() = synchronized(lock) { core.noAudio() }
@@ -176,9 +175,9 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
     }
 
     /**
-     * Finishes the file: writes what is held, leaves out the sound past the picture's end, and
-     * stops the muxer, which writes the MP4's index (without it nothing in the file would play).
-     * Returns whether the file holds any video. Calls after the first do nothing.
+     * Finishes the files: writes what is held, leaves out the sound past the picture's end, and
+     * ends each with its whole index, which makes it an ordinary MP4; waits until they are
+     * written. Returns whether the file holds any video. Calls after the first do nothing.
      */
     fun finish(): Boolean = synchronized(lock) {
         try {

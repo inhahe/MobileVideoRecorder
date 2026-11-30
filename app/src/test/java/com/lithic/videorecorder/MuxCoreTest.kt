@@ -15,6 +15,8 @@ class MuxCoreTest {
         var started = false
         var stopped = false
         var released = false
+        /** What [release] throws, if anything: the file couldn't be written. */
+        var releaseError: Throwable? = null
 
         override fun addTrack(format: String): Int {
             check(!started) { "track added after start" }
@@ -37,6 +39,7 @@ class MuxCoreTest {
 
         override fun release() {
             released = true
+            releaseError?.let { throw it }
         }
     }
 
@@ -193,12 +196,30 @@ class MuxCoreTest {
         core.writeAudio(data(), 106_666) // waits for the picture, at 100 000
         assertFalse(parts[0].stopped)
         core.writeVideo(data(), 133_333, keyFrame = false)
-        assertTrue(parts[0].stopped && parts[0].released)
+        assertTrue(parts[0].stopped)
+        // It is written in the background: the take doesn't wait for it until the end.
+        assertFalse(parts[0].released)
         // The second file counts its time from the keyframe, and has both tracks.
         assertEquals(listOf("v", "a"), parts[1].tracks)
         assertEquals(listOf("v:0k", "v:33333", "a:6666"), parts[1].samples)
         assertTrue(core.finish())
         assertTrue(parts[1].stopped)
+        assertTrue(parts[0].released && parts[1].released)
+    }
+
+    @Test
+    fun aFileEndedMidTakeThatFailedToBeWrittenFailsTheFinish() {
+        val core = smallFiles()
+        core.setVideoFormat("v")
+        core.noAudio()
+        core.writeVideo(data(), 0, keyFrame = true)
+        core.writeVideo(data(), 33_333, keyFrame = false)
+        core.writeVideo(data(), 66_666, keyFrame = true) // the first file ends here
+        parts[0].releaseError = java.io.IOException("disk full")
+        val error = runCatching { core.finish() }.exceptionOrNull()
+        assertEquals("disk full", error?.message)
+        // The second file was let go of all the same.
+        assertTrue(parts[1].stopped && parts[1].released)
     }
 
     @Test

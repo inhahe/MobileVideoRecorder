@@ -32,7 +32,24 @@ class Mp4WriterTest {
     @Test
     fun anMp4SampleHasLengthsAndNoParameterSets() {
         val data = byteArrayOf(0, 0, 0, 1, 0x09, 0x10, 0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2, 0, 0, 0, 1, 0x65, 7, 8)
-        assertArrayEquals(byteArrayOf(0, 0, 0, 3, 0x65, 7, 8), AnnexB.toMp4Sample(data))
+        assertArrayEquals(byteArrayOf(0, 0, 0, 3, 0x65, 7, 8), AnnexB.toMp4Sample(ByteBuffer.wrap(data)))
+    }
+
+    @Test
+    fun anMp4SampleIsTakenFromTheBuffersPositionToItsLimit() {
+        // As an encoder's output buffer may hold it: other NAL units before and after the sample.
+        val sample = byteArrayOf(0, 0, 1, 0x41, 9, 9, (0xFF).toByte(), 0, 0, 0, 1, 0x01, 5)
+        val before = byteArrayOf(0, 0, 1, 0x65, 7)
+        val buffer = ByteBuffer.wrap(before + sample + byteArrayOf(0, 0, 1, 0x65))
+        buffer.position(before.size)
+        buffer.limit(before.size + sample.size)
+        assertArrayEquals(
+            byteArrayOf(0, 0, 0, 4, 0x41, 9, 9, (0xFF).toByte(), 0, 0, 0, 2, 0x01, 5),
+            AnnexB.toMp4Sample(buffer),
+        )
+        // The buffer is left as it was.
+        assertEquals(before.size, buffer.position())
+        assertEquals(before.size + sample.size, buffer.limit())
     }
 
     // --- structure ----------------------------------------------------------------------------
@@ -145,7 +162,7 @@ class Mp4WriterTest {
         val firstPerChunk = ByteBuffer.wrap(bytes, stsc + 20, 4).int
         assertTrue(firstPerChunk in 1..60)
         val first = bytes.copyOfRange(offsets[0].toInt(), offsets[0].toInt() + sizes[0])
-        assertArrayEquals(AnnexB.toMp4Sample(frame(0, key = true)), first)
+        assertArrayEquals(AnnexB.toMp4Sample(ByteBuffer.wrap(frame(0, key = true))), first)
         // Every keyframe is a sync sample: frames 1, 31.
         val (stss, _) = table("stss")
         assertEquals(2, ByteBuffer.wrap(bytes, stss + 12, 4).int)
