@@ -49,8 +49,8 @@ object AvTiming {
      * @param sensorOrientation `CameraCharacteristics.SENSOR_ORIENTATION`: how far the sensor's
      *   picture is turned from the phone's natural (portrait) orientation.
      * @param deviceRotation how far the phone is turned clockwise from its natural orientation, in
-     *   degrees, as `OrientationEventListener` reports it (any value; snapped to the nearest 90),
-     *   or a negative value when unknown (the phone lying flat), taken as upright.
+     *   degrees: the controls' quarter turn ([buttonTurn]) in the app; any value is snapped to the
+     *   nearest 90, and a negative one (unknown) is taken as upright.
      * @param frontFacing whether it is the front camera, whose picture turns the other way.
      */
     fun orientationHint(sensorOrientation: Int, deviceRotation: Int, frontFacing: Boolean): Int {

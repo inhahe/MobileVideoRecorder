@@ -67,11 +67,12 @@ class MainActivity : AppCompatActivity() {
     /** How far the status bar covers the top of the screen (edge-to-edge): the preview starts below it. */
     private var topInset = 0
 
-    /** How far the phone is turned, in degrees clockwise, or -1 when flat or unknown. */
-    @Volatile private var deviceRotation = -1
     private lateinit var orientationListener: OrientationEventListener
 
-    /** How far the controls are turned back to stay upright as the phone is held ([AvTiming.buttonTurn]). */
+    /**
+     * The quarter turn the phone is held at, by [AvTiming.buttonTurn]: how far the controls are
+     * turned back to stay upright, and the way the video comes out. Kept while the phone lies flat.
+     */
     private var buttonTurn = 0
 
     private val timerTick = object : Runnable {
@@ -156,8 +157,7 @@ class MainActivity : AppCompatActivity() {
 
         orientationListener = object : OrientationEventListener(this) {
             override fun onOrientationChanged(orientation: Int) {
-                deviceRotation = if (orientation == ORIENTATION_UNKNOWN) -1 else orientation
-                val turn = AvTiming.buttonTurn(buttonTurn, deviceRotation)
+                val turn = AvTiming.buttonTurn(buttonTurn, if (orientation == ORIENTATION_UNKNOWN) -1 else orientation)
                 if (turn != buttonTurn) {
                     buttonTurn = turn
                     turnButtons()
@@ -524,7 +524,9 @@ class MainActivity : AppCompatActivity() {
         val (file, wavFile) = nextFiles(dir, base)
         wavFile?.parentFile?.mkdirs()
         val audioSource = CaptureSource.androidSource(settings.captureSource, CaptureSource.unprocessedSupported(this))
-        val hint = AvTiming.orientationHint(f.camera.sensorOrientation, deviceRotation, f.camera.frontFacing)
+        // The way the controls stand: what the user sees, by the same rule, the phone flat on a
+        // table (filming something on it) taken as held the way it last was.
+        val hint = AvTiming.orientationHint(f.camera.sensorOrientation, buttonTurn, f.camera.frontFacing)
         val spec = settings.audioSpec()
         // A priming measurement's codecs must be gone before the take's start.
         AacPrimingStore.cancelRunning(waitMs = PRIMING_CANCEL_MS)

@@ -104,8 +104,9 @@ captured sound frame's time in `TIMEBASE_MONOTONIC`.
 - Bitrate default: 0.28 bits a pixel a frame (about 17 Mbit/s for 1080p30, near what phones'
   camera apps use), rounded to the offered list.
 - Orientation: the screen is portrait-only; the MP4's orientation hint is the sensor's orientation
-  plus how the phone is held when Record is pressed (`OrientationEventListener`), the other way
-  for the front camera. The preview is sized to the video's shape, below the status bar, at the
+  plus the quarter turn the controls stand at when Record is pressed (`AvTiming.buttonTurn`, from
+  `OrientationEventListener`, which keeps its last turn while the phone lies flat), the other way
+  for the front camera: the video comes out the way the user sees the controls. The preview is sized to the video's shape, below the status bar, at the
   top; the controls' panel covers its lower part, so tapping the preview hides and shows it.
 - Edge-to-edge (targetSdk 35): the camera screen pads its top bar and panel by the system bars'
   insets itself; the settings screen uses the voice recorder's `padBelowActionBar`.

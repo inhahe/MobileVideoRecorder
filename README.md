@@ -41,9 +41,10 @@ videos came out silent while Voice Recorder recorded the same mic fine.
   phone's own camera uses). The **lock** (Lock AE/AF; it turns yellow) holds exposure, white
   balance and focus where they are, so the picture doesn't brighten, darken or refocus as you move;
   optional video stabilization.
-- **Portrait or landscape:** the video comes out the way the phone is held when you press Record,
-  and the buttons turn to stay upright however you hold it (the screen itself stays portrait, as
-  in the phone's own camera). A long press on a button says what it does.
+- **Portrait or landscape:** the buttons turn to stay upright however you hold the phone (the
+  screen itself stays portrait, as in the phone's own camera), and the video comes out the way
+  they stand when you press Record. Held flat, to film something on a table, the phone keeps the
+  way it was last held. A long press on a button says what it does.
 - **Framing:** tap the preview to hide the controls and see the whole picture; tap again to bring
   them back.
 - **File names:** **Next:** shows the name the next video gets (kept up to the second when the name
