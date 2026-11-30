@@ -43,7 +43,7 @@ class WavTrackTest {
 
     private val parts = ArrayList<FakePart>()
 
-    private fun track(partBytes: Long = WavTrack.MAX_PART_BYTES, failAfter: Int? = null) =
+    private fun track(partBytes: Long = Long.MAX_VALUE, failAfter: Int? = null) =
         WavTrack(open = { n -> assertEquals(parts.size, n); FakePart(failAfter).also { parts.add(it) } }, frameBytes = FRAME, partBytes = partBytes)
 
     private fun frames(n: Int, from: Int = 0) = ByteArray(n * FRAME) { ((from * FRAME + it) % 251).toByte() }

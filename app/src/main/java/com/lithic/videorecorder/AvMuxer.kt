@@ -4,7 +4,6 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.Build
-import android.os.Environment
 import android.os.SystemClock
 import java.io.File
 import java.io.IOException
@@ -193,12 +192,7 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
          */
         fun fileSizeLimit(dir: File): Long {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return MAX_32BIT_FILE
-            val removable = try {
-                Environment.isExternalStorageRemovable(dir)
-            } catch (_: IllegalArgumentException) {
-                false // not on shared storage at all
-            }
-            return if (removable) MAX_32BIT_FILE else Long.MAX_VALUE
+            return if (SaveFolders.onRemovableStorage(dir)) MAX_32BIT_FILE else Long.MAX_VALUE
         }
     }
 }

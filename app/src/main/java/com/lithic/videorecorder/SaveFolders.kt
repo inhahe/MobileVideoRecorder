@@ -1,10 +1,21 @@
 package com.lithic.videorecorder
 
+import android.os.Environment
 import java.io.File
 import java.io.IOException
 
 /** Which folder each file of a take goes in, where Android lets this app put it. */
 object SaveFolders {
+
+    /**
+     * Whether [dir] is on a removable card, which may be FAT32 and so hold no file of 4 GiB or
+     * more; whether it is can't be read through Android's API.
+     */
+    fun onRemovableStorage(dir: File): Boolean = try {
+        Environment.isExternalStorageRemovable(dir)
+    } catch (_: IllegalArgumentException) {
+        false // not on shared storage at all
+    }
 
     /**
      * The shared folders that, for an app without "All files access", Android keeps to pictures

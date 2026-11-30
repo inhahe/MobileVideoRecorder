@@ -20,19 +20,21 @@ interface WavPart {
 /**
  * A take's WAV: the same sound as its AAC track, from the same frame to the same end.
  *
- * RIFF's sizes are 32-bit, so a WAV holds at most 4 GiB (six hours of 48 kHz stereo); a longer
- * take goes on in a new part. And since the WAV is a copy of the sound, not the video's own, a
+ * Past 4 GiB (six hours of 48 kHz stereo) a WAV is RF64 ([WavPcmEncoder]), so a part can be as
+ * long as the take; but on a card that may be FAT32, which holds no file of 4 GiB, a longer take
+ * goes on in a new part ([partBytes]). And since the WAV is a copy of the sound, not the video's own, a
  * write that fails (the card removed, say) ends the WAV, keeping what it got, and not the take:
  * [error] says why.
  *
  * @param open opens part number `n` of the WAV, from 0, making its file.
  * @param frameBytes the bytes of one frame (all channels).
- * @param partBytes the most sound one part may hold, in bytes.
+ * @param partBytes the most sound one part may hold, in bytes: [FAT32_PART_BYTES] on a card that
+ *   may be FAT32, else no limit.
  */
 class WavTrack(
     private val open: (Int) -> WavPart,
     private val frameBytes: Int,
-    partBytes: Long = MAX_PART_BYTES,
+    partBytes: Long = Long.MAX_VALUE,
 ) {
     private val partFrames = partBytes / frameBytes
     private var current: WavPart? = null
@@ -120,7 +122,7 @@ class WavTrack(
     }
 
     companion object {
-        /** The most sound a RIFF file holds: its file size, header and all, fits in 32 bits. */
-        const val MAX_PART_BYTES = 0xFFFFFFFFL - WavPcmEncoder.HEADER_BYTES
+        /** The most sound a part on FAT32 holds: the file, header and all, under 4 GiB. */
+        const val FAT32_PART_BYTES = 0xFFFFFFFFL - WavPcmEncoder.HEADER_BYTES
     }
 }

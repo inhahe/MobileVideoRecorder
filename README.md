@@ -29,9 +29,10 @@ videos came out silent while Voice Recorder recorded the same mic fine.
 - **Also save the sound as WAV** (Settings): a lossless copy of the sound beside the video, starting
   and ending with the video, so it can replace the video's sound in an editor frame for frame. Without
   "All files access" Android keeps sound files out of Movies, so the WAV then goes to
-  Recordings/VideoRecordings instead, and the message after the video says so. A WAV longer than
-  a WAV can be (4 GB, six hours at 48 kHz stereo) goes on in `_part2.wav`; should writing the WAV
-  fail, the video goes on.
+  Recordings/VideoRecordings instead, and the message after the video says so. Past 4 GB (six
+  hours at 48 kHz stereo) the WAV is written as RF64, the long-file form of WAV that ffmpeg,
+  Audacity and most editors read; on an SD card, which may not hold a file that big, it goes on in
+  `_part2.wav` instead. Should writing the WAV fail, the video goes on.
 - **Picture:** back or front camera (**Flip**), 4K, 1080p or 720p, at the frame rates the camera
   can hold exactly (24, 25, 30, 60), with the bitrate of your choice (default: about what the
   phone's own camera uses). **Lock AE/AF** holds exposure, white balance and focus where they are,

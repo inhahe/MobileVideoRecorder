@@ -135,7 +135,11 @@ class AudioCapture(
         audioRecord = ar
         try {
             aac = AacTrack(spec, muxer, aacPrimingFrames).also { it.start() }
-            wav = wavFile?.let { file -> WavTrack(open = { n -> openWavPart(file, n) }, frameBytes = frameBytes).also { it.start() } }
+            wav = wavFile?.let { file ->
+                val dir = file.absoluteFile.parentFile ?: file
+                val partBytes = if (SaveFolders.onRemovableStorage(dir)) WavTrack.FAT32_PART_BYTES else Long.MAX_VALUE
+                WavTrack(open = { n -> openWavPart(file, n) }, frameBytes = frameBytes, partBytes = partBytes).also { it.start() }
+            }
         } catch (t: Throwable) {
             releaseAll()
             throw t
