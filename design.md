@@ -138,7 +138,10 @@ rate the AAC encoder claims but doesn't do. The WAV, when kept, has the capture 
   `moov` and every `moof` are turned into `free` boxes, which readers skip: an ordinary MP4 with
   its samples in many `mdat` boxes, which any editor reads. The order keeps it playable
   throughout: until the first `moov` is turned, readers use it and the fragments. MediaMuxer
-  can't write fragments, hence the writer of its own.
+  can't write fragments, hence the writer of its own. As MediaMuxer's did, it dates the file
+  (`mvhd`, `tkhd` and `mdhd` hold when it was made: galleries and editors sort by it) and says
+  the picture's colours in a `colr` box when the encoder's format says them (`VideoColor`, as
+  Android's `ColorUtils` maps them), so players don't have to guess the range.
 - One take is one MP4, however long, unless it is saved on a removable card, which may be FAT32
   (Android's API can't tell FAT32 from exFAT), whose files stop short of 4 GiB
   (`AvMuxer.fileSizeLimit`). Within 64 MB of that (room for the index and for the picture until

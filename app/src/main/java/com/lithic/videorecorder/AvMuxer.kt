@@ -94,13 +94,15 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
 
     fun setAudioFormat(format: MediaFormat) = synchronized(lock) { core.setAudioFormat(audioTrack(format)) }
 
-    /** The H.264 track [format] (an encoder's output format) describes: its size and parameter sets. */
+    /** The H.264 track [format] (an encoder's output format) describes: its size, parameter sets and colours. */
     private fun videoTrack(format: MediaFormat): Mp4Track.Video {
+        fun int(key: String): Int? = if (format.containsKey(key)) format.getInteger(key) else null
+        val color = VideoColor.of(int(MediaFormat.KEY_COLOR_STANDARD), int(MediaFormat.KEY_COLOR_TRANSFER), int(MediaFormat.KEY_COLOR_RANGE))
         val nals = listOf("csd-0", "csd-1").flatMap { key -> format.getByteBuffer(key)?.let { AnnexB.nals(it.copyRemaining()) }.orEmpty() }
         val sps = nals.filter { it.isNotEmpty() && AnnexB.type(it) == 7 }
         val pps = nals.filter { it.isNotEmpty() && AnnexB.type(it) == 8 }
         check(sps.isNotEmpty() && pps.isNotEmpty()) { "the H.264 encoder gave no parameter sets" }
-        return Mp4Track.Video(format.getInteger(MediaFormat.KEY_WIDTH), format.getInteger(MediaFormat.KEY_HEIGHT), sps, pps, frameUs)
+        return Mp4Track.Video(format.getInteger(MediaFormat.KEY_WIDTH), format.getInteger(MediaFormat.KEY_HEIGHT), sps, pps, frameUs, color)
     }
 
     /** The AAC track [format] (the encoder's output format) describes. */

@@ -1,5 +1,6 @@
 package com.lithic.videorecorder
 
+import android.media.MediaFormat
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -10,11 +11,60 @@ sealed class Mp4Track {
     /**
      * H.264 of [width] x [height], with its sequence and picture parameter sets (NAL units
      * without start codes). [frameUs] is one frame's length: the last frame lasts that long.
+     * [color] is how its colours are to be read, if the encoder said.
      */
-    class Video(val width: Int, val height: Int, val sps: List<ByteArray>, val pps: List<ByteArray>, val frameUs: Long) : Mp4Track()
+    class Video(
+        val width: Int,
+        val height: Int,
+        val sps: List<ByteArray>,
+        val pps: List<ByteArray>,
+        val frameUs: Long,
+        val color: VideoColor? = null,
+    ) : Mp4Track()
 
     /** AAC at [sampleRate] with [channels], [config] its AudioSpecificConfig (the encoder's csd-0). */
     class Audio(val sampleRate: Int, val channels: Int, val config: ByteArray, val bitrate: Int) : Mp4Track()
+}
+
+/**
+ * How a picture's colours are to be read, as an MP4's `colr` box (`nclx`) says it: ISO/IEC
+ * 23091-2 code points for the primaries, the transfer function and the matrix, and whether the
+ * whole range of values is used (else 16 to 235). Players that aren't told must guess, and a
+ * full-range picture guessed limited plays with its shadows crushed and its highlights clipped.
+ */
+data class VideoColor(val primaries: Int, val transfer: Int, val matrix: Int, val fullRange: Boolean) {
+    companion object {
+        /** ISO/IEC 23091-2's "unspecified", for each of the three. */
+        private const val UNSPECIFIED = 2
+
+        /**
+         * What an encoder's output format says of its colours, as Android's own MP4 writer
+         * writes it in a `colr` box (its `ColorUtils`).
+         *
+         * @param standard `MediaFormat.KEY_COLOR_STANDARD`, null if the format hasn't it.
+         * @param transfer `MediaFormat.KEY_COLOR_TRANSFER`, likewise.
+         * @param range `MediaFormat.KEY_COLOR_RANGE`, likewise.
+         * @return null if the format says nothing of them: no box is written then.
+         */
+        fun of(standard: Int?, transfer: Int?, range: Int?): VideoColor? {
+            if (standard == null && transfer == null && range == null) return null
+            val (primaries, matrix) = when (standard) {
+                MediaFormat.COLOR_STANDARD_BT709 -> 1 to 1
+                MediaFormat.COLOR_STANDARD_BT601_PAL -> 5 to 6
+                MediaFormat.COLOR_STANDARD_BT601_NTSC -> 6 to 6
+                MediaFormat.COLOR_STANDARD_BT2020 -> 9 to 9
+                else -> UNSPECIFIED to UNSPECIFIED
+            }
+            val iso = when (transfer) {
+                MediaFormat.COLOR_TRANSFER_SDR_VIDEO -> 1
+                MediaFormat.COLOR_TRANSFER_LINEAR -> 8
+                MediaFormat.COLOR_TRANSFER_ST2084 -> 16
+                MediaFormat.COLOR_TRANSFER_HLG -> 18
+                else -> UNSPECIFIED
+            }
+            return VideoColor(primaries, iso, matrix, fullRange = range == MediaFormat.COLOR_RANGE_FULL)
+        }
+    }
 }
 
 /** H.264 in Annex B form (NAL units after start codes), as encoders put it out. */
@@ -133,6 +183,8 @@ object AnnexB {
  * @param fragmentUs the picture a fragment holds, about (it ends at the first keyframe after).
  * @param syncEveryFragments how many fragments are written between pushes to the disk itself.
  * @param maxQueuedBytes how much may wait to be written before a write waits for the disk.
+ * @param creationTime when the file was made, in MP4's measure ([mp4Time]): galleries and editors
+ *   date the video by it.
  */
 class Mp4Writer(
     file: File,
@@ -140,6 +192,7 @@ class Mp4Writer(
     private val fragmentUs: Long = 1_000_000L,
     private val syncEveryFragments: Int = 5,
     maxQueuedBytes: Long = MAX_QUEUED_BYTES,
+    private val creationTime: Long = mp4Time(System.currentTimeMillis()),
 ) : Mp4Part<Mp4Track> {
 
     private val raf = RandomAccessFile(file, "rw").also { it.setLength(0) }
@@ -406,8 +459,8 @@ class Mp4Writer(
 
     private fun Boxes.movieHeader(durationMs: Long) = box("mvhd") {
         u32(0x01000000) // version 1
-        u64(0)
-        u64(0)
+        u64(creationTime)
+        u64(creationTime) // modified: when made
         u32(MOVIE_TIMESCALE)
         u64(durationMs)
         u32(0x00010000) // rate 1.0
@@ -427,8 +480,8 @@ class Mp4Writer(
         val startTicks = if (final) t.firstTicks.coerceAtLeast(0) else 0L
         box("tkhd") {
             u32(0x01000003) // version 1; enabled, in the movie
-            u64(0)
-            u64(0)
+            u64(creationTime)
+            u64(creationTime)
             u32(t.id)
             u32(0)
             u64(if (final) movieDurationMs(t) else 0)
@@ -458,8 +511,8 @@ class Mp4Writer(
         box("mdia") {
             box("mdhd") {
                 u32(0x01000000)
-                u64(0)
-                u64(0)
+                u64(creationTime)
+                u64(creationTime)
                 u32(t.timescale)
                 u64(mediaTicks)
                 u16(0x55C4) // "und"
@@ -578,6 +631,15 @@ class Mp4Writer(
                     bytes(p)
                 }
             }
+            spec.color?.let { c ->
+                box("colr") {
+                    fourcc("nclx")
+                    u16(c.primaries)
+                    u16(c.transfer)
+                    u16(c.matrix)
+                    u8(if (c.fullRange) 0x80 else 0)
+                }
+            }
         }
         is Mp4Track.Audio -> box("mp4a") {
             zeros(6)
@@ -622,6 +684,12 @@ class Mp4Writer(
     }
 
     companion object {
+        /** Seconds from 1904, when MP4's times count from, to 1970, when Unix's do. */
+        private const val SECONDS_1904_TO_1970 = 2_082_844_800L
+
+        /** [unixMs] (milliseconds since 1970, UTC) as MP4 times are kept: seconds since 1904. */
+        fun mp4Time(unixMs: Long): Long = Math.floorDiv(unixMs, 1000L) + SECONDS_1904_TO_1970
+
         /** The picture's timescale: the 90 kHz clock of MPEG video. The sound's is its sample rate. */
         private const val VIDEO_TIMESCALE = 90_000
         private const val MOVIE_TIMESCALE = 1000

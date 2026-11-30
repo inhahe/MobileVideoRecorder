@@ -289,11 +289,21 @@ class Mp4WriterTest {
         return frames to Mp4Track.Audio(48_000, 2, config, 128_000)
     }
 
-    /** Muxes the real streams into [file], in time order; stops after [stopAfterUs] of picture without finishing, if given. */
-    private fun muxReal(file: File, rotation: Int = 0, stopAfterUs: Long? = null) {
-        val (units, vTrack) = realVideo()
+    /**
+     * Muxes the real streams into [file], in time order, the picture's colours said to be [color];
+     * stops after [stopAfterUs] of picture without finishing, if given.
+     */
+    private fun muxReal(
+        file: File,
+        rotation: Int = 0,
+        stopAfterUs: Long? = null,
+        color: VideoColor? = null,
+        creationTime: Long = Mp4Writer.mp4Time(System.currentTimeMillis()),
+    ) {
+        val (units, plain) = realVideo()
+        val vTrack = Mp4Track.Video(plain.width, plain.height, plain.sps, plain.pps, plain.frameUs, color)
         val (sounds, aTrack) = realAudio()
-        val w = Mp4Writer(file, rotation)
+        val w = Mp4Writer(file, rotation, creationTime = creationTime)
         val v = w.addTrack(vTrack)
         val a = w.addTrack(aTrack)
         w.start()
@@ -352,6 +362,45 @@ class Mp4WriterTest {
         val (code, out) = tool("ffmpeg", "-v", "error", "-i", file.path, "-f", "null", "-")
         assertEquals(0, code)
         assertEquals("", out.trim())
+    }
+
+    @Test
+    fun ffprobeSeesWhenTheTakeWasMade() {
+        assumeTrue("needs ffmpeg and ffprobe on PATH", haveFfmpeg())
+        val file = File(tmp.root, "dated.mp4")
+        // 2021-02-03 04:05:06 UTC.
+        muxReal(file, creationTime = Mp4Writer.mp4Time(1_612_325_106_000L))
+        val p = probe(file, "format_tags=creation_time")
+        assertEquals(listOf("2021-02-03T04:05:06.000000Z"), p["TAG:creation_time"])
+    }
+
+    @Test
+    fun ffprobeSeesThePicturesColours() {
+        assumeTrue("needs ffmpeg and ffprobe on PATH", haveFfmpeg())
+        val file = File(tmp.root, "colours.mp4")
+        // What a camera's encoder may say: BT.601 (NTSC), the SDR curve, the full range.
+        muxReal(file, color = VideoColor.of(4, 3, 1))
+        val p = probe(file, "stream=color_range,color_space,color_primaries,color_transfer")
+        assertEquals(listOf("pc"), p["color_range"])
+        assertEquals(listOf("smpte170m"), p["color_space"])
+        assertEquals(listOf("smpte170m"), p["color_primaries"])
+        assertEquals(listOf("bt709"), p["color_transfer"])
+    }
+
+    @Test
+    fun colourIsInTheSampleEntryOnlyWhenTheEncoderSaidIt() {
+        fun hasColr(color: VideoColor?): Boolean {
+            val file = tmp.newFile()
+            val w = Mp4Writer(file, 0)
+            w.addTrack(Mp4Track.Video(320, 240, listOf(sps), listOf(pps), 33_333, color))
+            w.start()
+            w.release()
+            val bytes = file.readBytes()
+            val tag = "colrnclx".toByteArray(Charsets.US_ASCII)
+            return (0..bytes.size - tag.size).any { i -> tag.indices.all { bytes[i + it] == tag[it] } }
+        }
+        assertTrue(hasColr(VideoColor(1, 1, 1, false)))
+        assertTrue(!hasColr(null))
     }
 
     @Test
