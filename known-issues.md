@@ -2,6 +2,14 @@
 
 Open bugs, limits and debt, each with where it lives and what fixing it would take.
 
+- **A review still owed (2026-11-30).** The card redesign (`d62b654..4fac7e9`) was reviewed by
+  Opus at max and Fable at xhigh, but the fixes that followed grew into changes of their own:
+  the try's answer by callback, Mp4Finish's cut allowance growing with the take, the WAV on a
+  thread of its own, a refuted yes, a believed yes tried at the WAV's part end
+  (`4fac7e9..a48e6b1`). Those had only their mutation runs: the account's weekly limit stood at
+  99%. Once it resets (Dec 2), run `/code-review max commits 4fac7e9..a48e6b1` with Opus, then
+  Fable at xhigh, and fix what they find.
+
 - **Not yet tested on a phone.** Built and unit-tested on the PC only (2026-11-29): the camera
   sessions, the encoders, the muxing and above all the sync need recordings on the phone (see
   `design.md`, *Checking a build on the phone*, for the list). Until then treat it as unproven.
