@@ -75,12 +75,23 @@ class WavPcmEncoder internal constructor(
      */
     override fun canGrowPastFat32(): Boolean? {
         val f = raf ?: return null
-        return CardFiles.canGrowPast(f, fat32Limit) { growth -> usableSpace() >= growth + TRY_FREE_MARGIN_BYTES }
+        // Asked at a part's end, a WAV grows by less than a frame: left grown, the next write
+        // covers it after a yes, and finish() keeps the header to what was written after a no.
+        return CardFiles.canGrowPast(f, fat32Limit, stuck = {}) { growth -> usableSpace() >= growth + TRY_FREE_MARGIN_BYTES }
     }
 
+    /**
+     * Appends [length] bytes of [data] from [offset]. One that fails leaves the next write where
+     * this one began: what it got partly written is overwritten, or left past the sound.
+     */
     override fun write(data: ByteArray, offset: Int, length: Int) {
         val f = raf ?: return
-        f.write(data, offset, length)
+        try {
+            f.write(data, offset, length)
+        } catch (e: java.io.IOException) {
+            runCatching { f.seek(HEADER_BYTES + written) }
+            throw e
+        }
         written += length
         keepHeaderCurrent(f)
     }

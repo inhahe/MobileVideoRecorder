@@ -120,7 +120,8 @@ class WavCutOffTest {
     @Test
     fun tryingTheCardLeavesTheFileAsItWas() {
         // As at a part's end on a card, with the limit put low: grown past it, then back.
-        val wav = WavPcmEncoder(spec, file, WavPcmEncoder.RIFF_LIMIT, fat32Limit = 1_000_000)
+        // Room enough, whatever the temporary folder's disk has.
+        val wav = WavPcmEncoder(spec, file, WavPcmEncoder.RIFF_LIMIT, fat32Limit = 1_000_000, usableSpace = { Long.MAX_VALUE })
         wav.start()
         try {
             wav.write(chunk, 0, chunk.size)
@@ -143,6 +144,38 @@ class WavCutOffTest {
         try {
             wav.write(chunk, 0, chunk.size)
             assertNull(wav.canGrowPastFat32())
+        } finally {
+            wav.abort()
+        }
+    }
+
+    /** A file whose next write ([failNext]) gets half its bytes in, then fails: as a card filling, or refusing. */
+    private class HalfWrite(f: File) : java.io.RandomAccessFile(f, "rw") {
+        var failNext = false
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (!failNext) return super.write(b, off, len)
+            failNext = false
+            super.write(b, off, len / 2)
+            throw java.io.IOException("write failed: EFBIG (File too large)")
+        }
+    }
+
+    @Test
+    fun aWriteThatFailsPartwayLeavesTheNextWhereItBegan() {
+        lateinit var raf: HalfWrite
+        val wav = WavPcmEncoder(spec, file, WavPcmEncoder.RIFF_LIMIT, openFile = { HalfWrite(it).also { f -> raf = f } })
+        wav.start()
+        try {
+            val other = ByteArray(chunk.size) { 7 }
+            wav.write(chunk, 0, chunk.size)
+            raf.failNext = true
+            assertTrue(runCatching { wav.write(other, 0, other.size) }.isFailure)
+            wav.write(chunk, 0, chunk.size)
+            wav.finish()
+            val bytes = file.readBytes()
+            org.junit.Assert.assertArrayEquals(chunk + chunk, bytes.copyOfRange(WavPcmEncoder.HEADER_BYTES, WavPcmEncoder.HEADER_BYTES + 2 * chunk.size))
+            assertEquals(2L * chunk.size, WavFields.read(bytes).dataSize)
         } finally {
             wav.abort()
         }

@@ -1,5 +1,6 @@
 package com.lithic.videorecorder
 
+import java.io.IOException
 import kotlin.math.min
 
 /** One WAV file being written: [WavPcmEncoder] in the app, a fake in the tests. */
@@ -27,9 +28,13 @@ interface WavPart {
  * long as the take; but on a card that may be FAT32, which holds no file of 4 GiB, a longer take
  * goes on in a new part ([partBytes]) if the card is FAT32: what the take knows of it ([card]),
  * else what the first part finds as it is about to be full ([WavPart.canGrowPastFat32], told to
- * [card]); an exFAT card keeps the take in one file. The parts are finished and opened on the
- * capture thread, as every write is: a few directory updates once in hours, which the second of
- * sound the input holds ([InputReader]) covers. And since the WAV is a copy of the sound, not the
+ * [card]); an exFAT card keeps the take in one file. A card believed to hold big files that
+ * refuses a part past FAT32's size after all is taken back to parts ([CardAnswer.refutedBy]).
+ *
+ * The writing is done on a thread of its own ([WriteQueue]): the sound handed over is copied and
+ * written after what came before, so that the card's stalls (a part finished and the next made,
+ * the writeback of a close through Android's storage layer, a busy card) never hold up the
+ * capture thread, whose input holds a second. And since the WAV is a copy of the sound, not the
  * video's own, a write that fails (the card removed, say) ends the WAV, keeping what it got, and
  * not the take: [error] says why.
  *
@@ -39,31 +44,40 @@ interface WavPart {
  *   storage that isn't one, where the WAV is one file.
  * @param partBytes the most sound one part on [card] may hold, in bytes, until it is known to
  *   hold big files: [FAT32_PART_BYTES], less in the tests.
+ * @param maxQueuedBytes how much sound may wait to be written before [write] waits: a stall that
+ *   long (minutes) would run out the input's buffer anyway.
  */
 class WavTrack(
     private val open: (Int) -> WavPart,
     private val frameBytes: Int,
     private val card: CardAnswer?,
     partBytes: Long = FAT32_PART_BYTES,
+    maxQueuedBytes: Long = MAX_QUEUED_BYTES,
 ) {
-    private var partFrames = if (card != null) partBytes / frameBytes else Long.MAX_VALUE
+    /** The most frames a part on a card may hold until the card is known to hold big files. */
+    private val cardPartFrames = partBytes / frameBytes
+    private var partFrames = if (card != null) cardPartFrames else Long.MAX_VALUE
     private var current: WavPart? = null
     private var framesInPart = 0L
 
     init {
         // A part that can't hold a frame would never be written to: a new one for ever.
-        require(partFrames > 0) { "A part of $partBytes bytes holds no frame of $frameBytes" }
+        require(cardPartFrames > 0) { "A part of $partBytes bytes holds no frame of $frameBytes" }
     }
 
-    /** How many parts have been opened. */
+    /** The writing, after [start]: every part's file is written, finished and made there. */
+    private val disk = WriteQueue("wav-writer", maxQueuedBytes)
+
+    /** How many parts have been opened. Read once [finish]ed. */
     var parts = 0
         private set
 
-    /** Frames written so far, over all parts. */
+    /** Frames written so far, over all parts. Read once [finish]ed. */
     var frames = 0L
         private set
 
     /** What ended the WAV before the take's end, if anything did. */
+    @Volatile
     var error: Throwable? = null
         private set
 
@@ -73,8 +87,23 @@ class WavTrack(
         parts = 1
     }
 
-    /** Appends [length] bytes of [data] from [offset] (whole frames), going on in a new part when one is full. */
+    /**
+     * Hands over [length] bytes of [data] from [offset] (whole frames), copied, to be written after
+     * what came before, going on in a new part when one is full. Never throws: what goes wrong
+     * ends the WAV ([error]).
+     */
     fun write(data: ByteArray, offset: Int, length: Int) {
+        if (error != null) return
+        val sound = data.copyOfRange(offset, offset + length)
+        try {
+            disk.submit(length.toLong()) { writeNow(sound, 0, length) }
+        } catch (t: Throwable) {
+            if (error == null) error = t
+        }
+    }
+
+    /** [write], on the writing's thread. */
+    private fun writeNow(data: ByteArray, offset: Int, length: Int) {
         var off = offset
         var left = (length / frameBytes).toLong()
         while (left > 0) {
@@ -108,6 +137,12 @@ class WavTrack(
                 off += bytes
                 left -= n
             } catch (t: Throwable) {
+                // A card believed to hold big files, refusing a part past FAT32's size: it
+                // doesn't after all. Parts again, from this one's last frame that fitted.
+                if (t is IOException && card?.refutedBy(t) == true) {
+                    partFrames = cardPartFrames
+                    continue
+                }
                 fail(t)
             }
         }
@@ -117,9 +152,16 @@ class WavTrack(
      * Ends the WAV [endFrames] frames from its start (negative: wherever it got to). A part
      * opened after that point is deleted; one ended before it isn't cut (a split comes once in
      * hours, so only in the last seconds of such a take). A WAV that got no sound at all is
-     * deleted. Throws if the last part can't be finished.
+     * deleted. Waits for what was handed over to be written first. Throws if the last part can't
+     * be finished.
      */
     fun finish(endFrames: Long) {
+        disk.finish()
+        try {
+            disk.await()
+        } catch (t: Throwable) {
+            if (error == null) error = t // the writing itself gave out (memory): what it got is kept
+        }
         val part = current ?: return
         current = null
         if (frames == 0L) {
@@ -143,6 +185,18 @@ class WavTrack(
         }
     }
 
+    /**
+     * Lets go of the WAV unfinished (a take that failed to start): the writing ends, and the part
+     * being written goes.
+     */
+    fun release() {
+        disk.finish()
+        runCatching { disk.await() }
+        val part = current ?: return
+        current = null
+        runCatching { part.abort() }
+    }
+
     /** Ends the WAV at [t]: the part keeps what it got, or goes if it got nothing. */
     private fun fail(t: Throwable) {
         error = t
@@ -157,5 +211,8 @@ class WavTrack(
     companion object {
         /** The most sound a part on FAT32 holds: the file, header and all, under 4 GiB. */
         const val FAT32_PART_BYTES = CardFiles.FAT32_MAX_FILE - WavPcmEncoder.HEADER_BYTES
+
+        /** Sound that may wait to be written: minutes of it at the rates offered. */
+        const val MAX_QUEUED_BYTES = 64L shl 20
     }
 }

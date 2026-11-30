@@ -9,13 +9,23 @@ import java.io.IOException
 class WavTrackTest {
 
     /** A WAV part that keeps its bytes; fails writes after [failAfter] bytes, if given. */
-    private class FakePart(val failAfter: Int? = null, val finishError: Throwable? = null, val truncateError: Throwable? = null) : WavPart {
+    private class FakePart(
+        val failAfter: Int? = null,
+        val finishError: Throwable? = null,
+        val truncateError: Throwable? = null,
+        /** Past this many bytes, writes are refused as FAT32 refuses a file of 4 GiB. */
+        val refuseFrom: Int? = null,
+        /** Writes wait on this: the card stalled. */
+        val stall: java.util.concurrent.CountDownLatch? = null,
+    ) : WavPart {
         val bytes = java.io.ByteArrayOutputStream()
         var finished = false
         var aborted = false
 
         override fun write(data: ByteArray, offset: Int, length: Int) {
+            stall?.await()
             if (failAfter != null && bytes.size() + length > failAfter) throw IOException("card removed")
+            if (refuseFrom != null && bytes.size() + length > refuseFrom) throw IOException("write failed: EFBIG (File too large)")
             bytes.write(data, offset, length)
         }
 
@@ -73,10 +83,49 @@ class WavTrackTest {
         val wav = WavTrack(open = { n -> FakePart(finishError = removed.takeIf { n == 0 }).also { parts.add(it) } }, frameBytes = FRAME, card = CardAnswer(null), partBytes = 10L * FRAME)
         wav.start()
         wav.write(frames(15), 0, 15 * FRAME)
+        wav.finish(-1) // nothing left to finish
         assertEquals(removed, wav.error)
         assertEquals("no part after it", 1, parts.size)
         assertEquals(10L, wav.frames)
-        wav.finish(-1) // nothing left to finish
+    }
+
+    @Test
+    fun aStalledCardDoesntHoldUpWhoHandsOverTheSound() {
+        // The capture thread hands the sound over and goes back to its input; the card catches up.
+        // (The card comes back by itself after a while, so that a WAV written in place can't hang.)
+        val stall = java.util.concurrent.CountDownLatch(1)
+        val cameBack = java.util.concurrent.atomic.AtomicBoolean(false)
+        kotlin.concurrent.thread(isDaemon = true) {
+            Thread.sleep(2_000)
+            cameBack.set(true)
+            stall.countDown()
+        }
+        val wav = WavTrack(open = { FakePart(stall = stall).also { parts.add(it) } }, frameBytes = FRAME, card = null)
+        wav.start()
+        repeat(3) { wav.write(frames(5, from = 5 * it), 0, 5 * FRAME) }
+        assertTrue("handed over without waiting for the card", !cameBack.get())
+        stall.countDown()
+        wav.finish(-1)
+        assertEquals(frames(15).toList(), parts[0].bytes.toByteArray().toList())
+    }
+
+    @Test
+    fun aCardWronglyBelievedToHoldBigFilesGoesBackToParts() {
+        // Believed (a memory gone wrong, say), but its part is refused past FAT32's size.
+        val remembered = ArrayList<Boolean>()
+        val card = CardAnswer(true) { remembered.add(it) }
+        val wav = WavTrack(
+            open = { FakePart(refuseFrom = 10 * FRAME).also { parts.add(it) } },
+            frameBytes = FRAME, card = card, partBytes = 10L * FRAME,
+        )
+        wav.start()
+        wav.write(frames(25), 0, 25 * FRAME)
+        wav.finish(-1)
+        assertNull(wav.error)
+        assertEquals(listOf(40, 40, 20), parts.map { it.bytes.size() })
+        assertEquals(frames(25).toList(), parts.flatMap { it.bytes.toByteArray().toList() })
+        assertEquals(false, card.bigFiles)
+        assertEquals("kept so for the card's later takes", listOf(false), remembered)
     }
 
     @Test
@@ -100,6 +149,7 @@ class WavTrackTest {
         val wav = WavTrack(open = { FakePart().also { parts.add(it) } }, frameBytes = FRAME, card = null, partBytes = 10L * FRAME)
         wav.start()
         wav.write(frames(25), 0, 25 * FRAME)
+        wav.finish(-1)
         assertEquals(1, wav.parts)
         assertEquals(0, parts[0].asked)
         // All of it, in that one file.
@@ -127,6 +177,7 @@ class WavTrackTest {
         wav.write(frames(5), 0, 5 * FRAME)
         card.learnt(true)
         wav.write(frames(20, from = 5), 0, 20 * FRAME)
+        wav.finish(-1)
         assertEquals(1, wav.parts)
         assertEquals(0, parts[0].asked)
     }
@@ -136,6 +187,7 @@ class WavTrackTest {
         val wav = track(partBytes = 10L * FRAME, grows = true, card = CardAnswer(false))
         wav.start()
         wav.write(frames(25), 0, 25 * FRAME)
+        wav.finish(-1)
         assertEquals(3, wav.parts)
         assertEquals(0, parts.sumOf { it.asked })
     }
@@ -147,6 +199,7 @@ class WavTrackTest {
         val wav = track(partBytes = 10L * FRAME, grows = null, card = card)
         wav.start()
         wav.write(frames(25), 0, 25 * FRAME)
+        wav.finish(-1)
         assertEquals(3, wav.parts)
         assertEquals(listOf(1, 1, 0), parts.map { it.asked })
         assertNull("nothing learnt of the card", card.bigFiles)
@@ -160,14 +213,13 @@ class WavTrackTest {
         val wav = track(partBytes = 10L * FRAME)
         wav.start()
         wav.write(frames(25), 0, 25 * FRAME)
+        wav.finish(endFrames = -1)
         assertEquals(3, wav.parts)
         assertEquals(listOf(40, 40, 20), parts.map { it.bytes.size() })
-        assertEquals(listOf(true, true, false), parts.map { it.finished })
+        assertTrue(parts.all { it.finished })
         // The parts together are the sound, unbroken.
         val joined = parts.flatMap { it.bytes.toByteArray().toList() }
         assertEquals(frames(25).toList(), joined)
-        wav.finish(endFrames = -1)
-        assertTrue(parts[2].finished)
         assertEquals(25L, wav.frames)
     }
 
@@ -197,10 +249,10 @@ class WavTrackTest {
         wav.write(frames(5), 0, 5 * FRAME)
         wav.write(frames(5), 0, 5 * FRAME) // fails: no throw
         wav.write(frames(5), 0, 5 * FRAME) // ignored
+        wav.finish(endFrames = 100) // nothing left to finish
         assertTrue(wav.error is IOException)
         assertTrue("what it got is kept", parts[0].finished)
         assertEquals(20, parts[0].bytes.size())
-        wav.finish(endFrames = 100) // nothing left to finish
     }
 
     @Test
@@ -208,6 +260,7 @@ class WavTrackTest {
         val wav = track(failAfter = 0)
         wav.start()
         wav.write(frames(5), 0, 5 * FRAME)
+        wav.finish(-1)
         assertTrue(wav.error is IOException)
         assertTrue("an empty WAV isn't kept", parts.single().aborted)
     }
@@ -227,6 +280,7 @@ class WavTrackTest {
         wav.start()
         val data = frames(6)
         wav.write(data, 2 * FRAME, 4 * FRAME)
+        wav.finish(-1)
         assertEquals(data.copyOfRange(2 * FRAME, 6 * FRAME).toList(), parts[0].bytes.toByteArray().toList())
     }
 }

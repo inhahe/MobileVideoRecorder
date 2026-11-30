@@ -33,7 +33,7 @@ class VideoRecording(
     audioSource: Int,
     orientationHint: Int,
     aacPrimingFrames: (encoder: String) -> Int,
-    card: CardAnswer?,
+    private val card: CardAnswer?,
     private val onFileMade: (File) -> Unit = {},
 ) {
     /** The files this take has made, or was about to: what [onFileMade] was told. */
@@ -203,6 +203,9 @@ class VideoRecording(
             muxer.madeFiles.forEach { it.delete() }
             deleteWav()
         }
+        // A card believed to hold big files whose MP4 was refused past FAT32's size: it doesn't
+        // (its later takes split). The WAV, which goes on in parts, has said so already.
+        card?.let { c -> errors.forEach { c.refutedBy(it) } }
         return Report(
             files = if (kept) muxer.files else emptyList(),
             wavFiles = if (kept) audio.wavFiles.toList() else emptyList(),
