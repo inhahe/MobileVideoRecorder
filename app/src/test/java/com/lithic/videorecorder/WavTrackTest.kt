@@ -60,6 +60,7 @@ class WavTrackTest {
 
     companion object {
         const val FRAME = 4 // 16-bit stereo
+        const val QUEUE = 1L shl 20
     }
 
     private val parts = ArrayList<FakePart>()
@@ -72,7 +73,7 @@ class WavTrackTest {
         card: CardAnswer? = partBytes?.let { CardAnswer(null) },
     ) = WavTrack(
         open = { n -> assertEquals(parts.size, n); FakePart(failAfter).also { it.grows = grows; parts.add(it) } },
-        frameBytes = FRAME,
+        frameBytes = FRAME, maxQueuedBytes = QUEUE,
         card = card,
         partBytes = partBytes ?: WavTrack.FAT32_PART_BYTES,
     )
@@ -80,7 +81,7 @@ class WavTrackTest {
     @Test
     fun aFullPartThatFailsToFinishEndsTheWav() {
         val removed = IOException("card removed")
-        val wav = WavTrack(open = { n -> FakePart(finishError = removed.takeIf { n == 0 }).also { parts.add(it) } }, frameBytes = FRAME, card = CardAnswer(null), partBytes = 10L * FRAME)
+        val wav = WavTrack(open = { n -> FakePart(finishError = removed.takeIf { n == 0 }).also { parts.add(it) } }, frameBytes = FRAME, maxQueuedBytes = QUEUE, card = CardAnswer(null), partBytes = 10L * FRAME)
         wav.start()
         wav.write(frames(15), 0, 15 * FRAME)
         wav.finish(-1) // nothing left to finish
@@ -100,7 +101,7 @@ class WavTrackTest {
             cameBack.set(true)
             stall.countDown()
         }
-        val wav = WavTrack(open = { FakePart(stall = stall).also { parts.add(it) } }, frameBytes = FRAME, card = null)
+        val wav = WavTrack(open = { FakePart(stall = stall).also { parts.add(it) } }, frameBytes = FRAME, maxQueuedBytes = QUEUE, card = null)
         wav.start()
         repeat(3) { wav.write(frames(5, from = 5 * it), 0, 5 * FRAME) }
         assertTrue("handed over without waiting for the card", !cameBack.get())
@@ -111,12 +112,13 @@ class WavTrackTest {
 
     @Test
     fun aCardWronglyBelievedToHoldBigFilesGoesBackToParts() {
-        // Believed (a memory gone wrong, say), but its part is refused past FAT32's size.
+        // Believed (a memory gone wrong, say), and the try passing, but its part is refused past
+        // FAT32's size: the refusal is the backstop.
         val remembered = ArrayList<Boolean>()
         val card = CardAnswer(true) { remembered.add(it) }
         val wav = WavTrack(
-            open = { FakePart(refuseFrom = 10 * FRAME).also { parts.add(it) } },
-            frameBytes = FRAME, card = card, partBytes = 10L * FRAME,
+            open = { FakePart(refuseFrom = 10 * FRAME).also { it.grows = true; parts.add(it) } },
+            frameBytes = FRAME, maxQueuedBytes = QUEUE, card = card, partBytes = 10L * FRAME,
         )
         wav.start()
         wav.write(frames(25), 0, 25 * FRAME)
@@ -146,7 +148,7 @@ class WavTrackTest {
 
     @Test
     fun offACardTheWavIsOneFile() {
-        val wav = WavTrack(open = { FakePart().also { parts.add(it) } }, frameBytes = FRAME, card = null, partBytes = 10L * FRAME)
+        val wav = WavTrack(open = { FakePart().also { parts.add(it) } }, frameBytes = FRAME, maxQueuedBytes = QUEUE, card = null, partBytes = 10L * FRAME)
         wav.start()
         wav.write(frames(25), 0, 25 * FRAME)
         wav.finish(-1)
@@ -161,7 +163,7 @@ class WavTrackTest {
     fun aLastPartThatCantBeCutIsStillFinished() {
         // Its file closed, its header true to what it holds; the error still told.
         val failed = IOException("I/O error")
-        val wav = WavTrack(open = { FakePart(truncateError = failed).also { parts.add(it) } }, frameBytes = FRAME, card = null)
+        val wav = WavTrack(open = { FakePart(truncateError = failed).also { parts.add(it) } }, frameBytes = FRAME, maxQueuedBytes = QUEUE, card = null)
         wav.start()
         wav.write(frames(5), 0, 5 * FRAME)
         assertEquals(failed, runCatching { wav.finish(endFrames = 3) }.exceptionOrNull())
@@ -169,17 +171,42 @@ class WavTrackTest {
     }
 
     @Test
-    fun aCardKnownToHoldBigFilesIsNotAsked() {
-        // Its mount said so, an earlier take found out, or the take's MP4 did, hours ago.
+    fun aCardBelievedToHoldBigFilesIsStillTriedAtThePartsEnd() {
+        // Its mount said so, an earlier take found out, or the take's MP4 did, hours ago: the try
+        // confirms it, at a few bytes' growth.
         val card = CardAnswer(null)
-        val wav = track(partBytes = 10L * FRAME, card = card)
+        val wav = track(partBytes = 10L * FRAME, grows = true, card = card)
         wav.start()
         wav.write(frames(5), 0, 5 * FRAME)
         card.learnt(true)
         wav.write(frames(20, from = 5), 0, 20 * FRAME)
         wav.finish(-1)
         assertEquals(1, wav.parts)
-        assertEquals(0, parts[0].asked)
+        assertEquals(1, parts[0].asked)
+    }
+
+    @Test
+    fun aBelievedYesTheTryBeliesGoesBackToParts() {
+        // A storage layer that caches writes would take them past 4 GiB and refuse them only at
+        // their close: the try, refused at once, is the card's own word.
+        val remembered = ArrayList<Boolean>()
+        val card = CardAnswer(true) { remembered.add(it) }
+        val wav = track(partBytes = 10L * FRAME, grows = false, card = card)
+        wav.start()
+        wav.write(frames(25), 0, 25 * FRAME)
+        wav.finish(-1)
+        assertEquals(3, wav.parts)
+        assertEquals(false, card.bigFiles)
+        assertEquals(listOf(false), remembered)
+    }
+
+    @Test
+    fun aBelievedYesStandsWhenTheTryCantTell() {
+        val wav = track(partBytes = 10L * FRAME, grows = null, card = CardAnswer(true))
+        wav.start()
+        wav.write(frames(25), 0, 25 * FRAME)
+        wav.finish(-1)
+        assertEquals(1, wav.parts)
     }
 
     @Test

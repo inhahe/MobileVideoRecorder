@@ -183,8 +183,12 @@ rate the AAC encoder claims but doesn't do. The WAV, when kept, has the capture 
   4 GiB, it goes on in `<name>_part2.wav`, ... instead. A card believed to hold big files whose
   part is refused past FAT32's size after all (EFBIG) is taken back to parts, the WAV going on,
   and kept so for the card (`CardAnswer.refutedBy`; an MP4 refused so ends the take, and its
-  report corrects the card the same way). The WAV is written on a thread of its own
-  (`WriteQueue`), parts finished and made there too: a part's close can write back what the
+  report corrects the card the same way). A yes believed (the mount, a memory, the MP4's try) is
+  still tried at the WAV's first part's end, a few bytes' growth, since a storage layer that
+  caches writes may refuse them only at their close; a try refused takes it back
+  (`CardAnswer.found`), and a no a take found outranks the mount's yes in the take after. The
+  WAV is written on a thread of its own (`WriteQueue`, 15 s of sound waiting at most), parts
+  finished and made there too: a part's close can write back what the
   storage layer holds, and making one updates the card's directory, which the capture thread,
   with its second of input, must not wait for. A WAV write that fails
   (a card removed) ends the WAV, keeping what it got, not the take: the WAV is a copy, and the

@@ -120,7 +120,10 @@ class AudioCapture(
             aac = AacTrack(spec, muxer, aacPrimingFrames).also { it.start() }
             wav = wavFile?.let { file ->
                 // On the same card as the MP4 (its own folder there, at most).
-                WavTrack(open = { n -> openWavPart(file, n) }, frameBytes = frameBytes, card = card).also { it.start() }
+                WavTrack(
+                    open = { n -> openWavPart(file, n) }, frameBytes = frameBytes, card = card,
+                    maxQueuedBytes = WavTrack.QUEUED_SECONDS.toLong() * spec.sampleRate * frameBytes,
+                ).also { it.start() }
             }
         } catch (t: Throwable) {
             releaseAll()

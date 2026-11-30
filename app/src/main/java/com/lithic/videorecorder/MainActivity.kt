@@ -740,7 +740,7 @@ class MainActivity : AppCompatActivity() {
             path, dir.totalSpace, CardFiles.readMountInfo(), settings::cardBigFiles,
             noAnswer = { why -> android.util.Log.i(LOG_TAG, "Card at $path: a try couldn't tell ($why); the take splits as on FAT32") },
         ) { key, big ->
-            android.util.Log.i(LOG_TAG, "Card at $path: a try found that it ${if (big) "holds" else "can't hold"} files of 4 GiB")
+            android.util.Log.i(LOG_TAG, "Card at $path: found that it ${if (big) "holds" else "can't hold"} files of 4 GiB")
             if (key != null) settings.rememberCard(key, big)
         }
         // Phone check 9 reads this: whether the app's own mount table names the card.

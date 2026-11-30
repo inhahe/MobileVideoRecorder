@@ -34,7 +34,7 @@ interface WavPart {
  * The writing is done on a thread of its own ([WriteQueue]): the sound handed over is copied and
  * written after what came before, so that the card's stalls (a part finished and the next made,
  * the writeback of a close through Android's storage layer, a busy card) never hold up the
- * capture thread, whose input holds a second. And since the WAV is a copy of the sound, not the
+ * capture thread, whose input holds a second, unless [maxQueuedBytes] are waiting. And since the WAV is a copy of the sound, not the
  * video's own, a write that fails (the card removed, say) ends the WAV, keeping what it got, and
  * not the take: [error] says why.
  *
@@ -44,15 +44,15 @@ interface WavPart {
  *   storage that isn't one, where the WAV is one file.
  * @param partBytes the most sound one part on [card] may hold, in bytes, until it is known to
  *   hold big files: [FAT32_PART_BYTES], less in the tests.
- * @param maxQueuedBytes how much sound may wait to be written before [write] waits: a stall that
- *   long (minutes) would run out the input's buffer anyway.
+ * @param maxQueuedBytes how much sound may wait to be written before [write] waits: some seconds
+ *   of it, past which the card isn't slow but gone, and memory would run out holding more.
  */
 class WavTrack(
     private val open: (Int) -> WavPart,
     private val frameBytes: Int,
     private val card: CardAnswer?,
     partBytes: Long = FAT32_PART_BYTES,
-    maxQueuedBytes: Long = MAX_QUEUED_BYTES,
+    maxQueuedBytes: Long,
 ) {
     /** The most frames a part on a card may hold until the card is known to hold big files. */
     private val cardPartFrames = partBytes / frameBytes
@@ -110,13 +110,17 @@ class WavTrack(
             val part = current ?: return
             try {
                 if (framesInPart >= partFrames) {
-                    // Known, or tried now (the take's MP4 may have learnt it hours ago); a
-                    // try that can't tell splits, as on FAT32, and is made again at the next.
+                    // Tried, unless the card is known not to hold big files: a yes believed (its
+                    // mount, a memory, the MP4's try) is confirmed too, at a few bytes' growth,
+                    // since a storage layer that caches writes may refuse them only at their close.
+                    // A try that can't tell leaves what was known: a yes stands; else this splits,
+                    // as on FAT32, and the next part's end tries again.
                     val onCard = checkNotNull(card) // a part has a limit only on a card
-                    val big = onCard.bigFiles ?: part.canGrowPastFat32().also {
-                        if (it != null) onCard.learnt(it) else onCard.couldNotTell("a full WAV part's try: the card too full for it, or failing")
+                    if (onCard.bigFiles != false) {
+                        val found = part.canGrowPastFat32()
+                        if (found != null) onCard.found(found) else onCard.couldNotTell("a full WAV part's try: the card too full for it, or failing")
                     }
-                    if (big == true) {
+                    if (onCard.bigFiles == true) {
                         // Not FAT32 after all: one file, RF64 past 4 GiB.
                         partFrames = Long.MAX_VALUE
                         continue
@@ -212,7 +216,7 @@ class WavTrack(
         /** The most sound a part on FAT32 holds: the file, header and all, under 4 GiB. */
         const val FAT32_PART_BYTES = CardFiles.FAT32_MAX_FILE - WavPcmEncoder.HEADER_BYTES
 
-        /** Sound that may wait to be written: minutes of it at the rates offered. */
-        const val MAX_QUEUED_BYTES = 64L shl 20
+        /** How many seconds of sound may wait to be written ([maxQueuedBytes]). */
+        const val QUEUED_SECONDS = 15
     }
 }

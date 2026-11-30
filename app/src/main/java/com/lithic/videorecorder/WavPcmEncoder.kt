@@ -160,7 +160,7 @@ class WavPcmEncoder internal constructor(
         /** The largest size RIFF's 32-bit fields can say. */
         const val RIFF_LIMIT = 0xFFFFFFFFL
 
-        /** Free space [canGrowPast] wants beyond the growth: a cluster, exFAT's largest. */
+        /** Free space [canGrowPastFat32] wants beyond the growth: a cluster, exFAT's largest. */
         private const val TRY_FREE_MARGIN_BYTES = 32L shl 20
 
         /** Whether [dataBytes] of samples make the file too large for RIFF's sizes ([riffLimit]): RF64. */
