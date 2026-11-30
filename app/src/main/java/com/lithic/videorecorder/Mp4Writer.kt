@@ -372,10 +372,10 @@ class Mp4Writer(
         val head = moof(offsets)
         head.u32(mdatSize.toInt())
         head.fourcc("mdat")
-        val buffers = ArrayList<ByteBuffer>()
-        buffers.add(head.toBuffer())
-        runs.forEach { run -> run.samples.forEach { buffers.add(ByteBuffer.wrap(it.data)) } }
-        append(buffers.toTypedArray())
+        val segments = ArrayList<Segment>()
+        segments.add(head.segment())
+        runs.forEach { run -> run.samples.forEach { segments.add(Segment(it.data, it.data.size)) } }
+        append(segments)
         moofOffsets.add(fragmentStart)
         runs.forEachIndexed { k, run ->
             val t = run.t
@@ -411,9 +411,9 @@ class Mp4Writer(
         }
         append(moov)
         force()
-        markFree(moovOffset)
+        markFree(longArrayOf(moovOffset))
         force()
-        for (i in 0 until moofOffsets.size) markFree(moofOffsets[i])
+        markFree(moofOffsets.toArray())
         force()
         disk.finish()
     }
@@ -433,23 +433,35 @@ class Mp4Writer(
         }
     }
 
-    /** Turns the box at [offset] into a `free` box, which readers skip. */
-    private fun markFree(offset: Long) {
-        val type = ByteBuffer.wrap(FREE)
-        disk.submit(type.remaining().toLong()) {
-            var at = offset + 4
-            while (type.hasRemaining()) at += channel.write(type, at)
+    /** Turns the boxes at [offsets] into `free` boxes, which readers skip: one job, however many. */
+    private fun markFree(offsets: LongArray) {
+        disk.submit(FREE.size.toLong() * offsets.size) {
+            for (offset in offsets) {
+                // Four bytes where the file was written long ago: in place, by position.
+                val type = ByteBuffer.wrap(FREE)
+                var at = offset + 4
+                while (type.hasRemaining()) at += channel.write(type, at)
+            }
         }
     }
 
-    private fun append(out: Boxes) = append(arrayOf(out.toBuffer()))
+    /** The first [length] bytes of [bytes]: part of what [append] writes. */
+    private class Segment(val bytes: ByteArray, val length: Int)
 
-    /** Appends [buffers] (kept, not copied, until written) to the file, after everything before. */
-    private fun append(buffers: Array<ByteBuffer>) {
-        val bytes = buffers.sumOf { it.remaining().toLong() }
+    private fun append(out: Boxes) = append(listOf(out.segment()))
+
+    /**
+     * Appends [segments] (kept, not copied, until written) to the file, after everything before.
+     * Written from the arrays themselves (`RandomAccessFile.write`), not through NIO, whose
+     * writes of heap buffers copy each one into a direct buffer first, and keep those for reuse.
+     */
+    private fun append(segments: List<Segment>) {
+        val bytes = segments.sumOf { it.length.toLong() }
         position += bytes
-        disk.submit(bytes) { while (buffers.any { it.hasRemaining() }) channel.write(buffers) }
+        disk.submit(bytes) { for (s in segments) raf.write(s.bytes, 0, s.length) }
     }
+
+    private fun Boxes.segment() = Segment(array, size)
 
     /** Pushes what is written so far to the disk itself, after it is written. */
     private fun force() = disk.submit(0L) { channel.force(false) }
@@ -562,12 +574,20 @@ class Mp4Writer(
 
     private fun Boxes.sampleTables(t: TrackState) {
         box("stts") {
+            // One entry per run of equal durations, (count, duration); counted first, so that a
+            // long take's million samples make no objects.
             u32(0)
-            val runs = runLengths(t.durations)
-            u32(runs.size)
-            for ((count, value) in runs) {
-                u32(count)
-                u32(value)
+            val d = t.durations
+            var entries = 0
+            for (i in 0 until d.size) if (i == 0 || d[i] != d[i - 1]) entries++
+            u32(entries)
+            var i = 0
+            while (i < d.size) {
+                var j = i + 1
+                while (j < d.size && d[j] == d[i]) j++
+                u32(j - i)
+                u32(d[i])
+                i = j
             }
         }
         if (t.video) box("stss") {
@@ -714,17 +734,6 @@ class Mp4Writer(
         private const val TRUN_FLAGS = 0x000001 or 0x000100 or 0x000200 or 0x000400
         private const val SAMPLE_SYNC = 0x02000000 // depends on no other sample
         private const val SAMPLE_NOT_SYNC = 0x01010000 // depends on others; not a sync sample
-
-        /** (count, value) for each run of equal values in [values]. */
-        internal fun runLengths(values: IntList): List<Pair<Int, Int>> {
-            val runs = ArrayList<Pair<Int, Int>>()
-            for (i in 0 until values.size) {
-                val v = values[i]
-                if (runs.isNotEmpty() && runs.last().second == v) runs[runs.size - 1] = runs.last().first + 1 to v
-                else runs.add(1 to v)
-            }
-            return runs
-        }
     }
 }
 
@@ -752,8 +761,6 @@ internal class Boxes {
         u16(v ushr 16)
         u16(v)
     }
-
-    fun u32(v: Long) = u32(v.toInt())
 
     fun u64(v: Long) {
         u32((v ushr 32).toInt())
@@ -795,7 +802,8 @@ internal class Boxes {
         check(size - start == length) { "descriptor $tag: $length bytes said, ${size - start} written" }
     }
 
-    fun toBuffer(): ByteBuffer = ByteBuffer.wrap(bytes, 0, size)
+    /** The bytes written so far: the first [size] of this array, which is the builder's own. */
+    val array: ByteArray get() = bytes
 }
 
 /** A growable list of ints without boxing. */
@@ -830,4 +838,6 @@ internal class LongList {
     }
 
     operator fun get(i: Int) = a[i]
+
+    fun toArray(): LongArray = a.copyOf(size)
 }
