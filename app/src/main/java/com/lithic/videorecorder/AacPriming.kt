@@ -89,7 +89,7 @@ object AacPrimingStore {
  * How late an AAC encoder's sound comes out. An encoder's first output holds priming, its own
  * frames from before the first input's sound (about 2000 frames at 48 kHz for Android's own
  * encoder), yet is stamped with the first input's time; players don't trim it unless the file
- * says to, which MediaMuxer can't. So the MP4's sound would play that much after the picture
+ * says to, and not every player heeds it when it does. So the MP4's sound would play that much after the picture
  * (and the WAV). The delay depends on the encoder, so it is measured on the phone: a click goes
  * through the encoder and back through a decoder, and comes out that much later.
  */

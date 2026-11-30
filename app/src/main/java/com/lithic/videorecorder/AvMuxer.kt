@@ -2,8 +2,6 @@ package com.lithic.videorecorder
 
 import android.media.MediaCodec
 import android.media.MediaFormat
-import android.media.MediaMuxer
-import android.os.Build
 import android.os.SystemClock
 import java.io.File
 import java.io.IOException
@@ -20,8 +18,10 @@ import java.nio.ByteBuffer
  * moment is ([soundClock]); until the sound is laid down, and in a take without one, at their
  * timestamp minus the first frame's.
  *
- * A take longer than one file can hold here ([fileSizeLimit]) goes on in `<name>_part2.mp4`,
- * `_part3`, ..., from a keyframe: [files] lists them.
+ * The file is written by [Mp4Writer]: fragmented as it goes, so a take cut off by a crash or a
+ * dead battery still plays to about a second before, and an ordinary MP4 once finished. A take
+ * longer than one file can hold here ([fileSizeLimit]: on a card that may be FAT32) goes on in
+ * `<name>_part2.mp4`, `_part3`, ..., from a keyframe: [files] lists them.
  *
  * @param file where the MP4 goes: made by [checkWritable], written once the first samples are ready.
  * @param orientationHint how far players should turn the picture (`AvTiming.orientationHint`).
@@ -34,7 +34,7 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
     /** The file chosen for each part number, from 0: made, or about to be. */
     private val partFiles = ArrayList<File>()
     private val core = MuxCore(
-        openPart = { n -> MediaMuxerPart(partFile(n), orientationHint) },
+        openPart = { n -> Mp4Writer(partFile(n), orientationHint) },
         frameUs = frameUs,
         partLimitBytes = fileSizeLimit(file.absoluteFile.parentFile ?: file),
     )
@@ -83,9 +83,27 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
     /** Whether the sound's first sample came so late that the video went on without sound. */
     val soundAbandoned: Boolean get() = synchronized(lock) { core.soundAbandoned }
 
-    fun setVideoFormat(format: MediaFormat) = synchronized(lock) { core.setVideoFormat(format) }
+    fun setVideoFormat(format: MediaFormat) = synchronized(lock) { core.setVideoFormat(videoTrack(format)) }
 
-    fun setAudioFormat(format: MediaFormat) = synchronized(lock) { core.setAudioFormat(format) }
+    fun setAudioFormat(format: MediaFormat) = synchronized(lock) { core.setAudioFormat(audioTrack(format)) }
+
+    /** The H.264 track [format] (an encoder's output format) describes: its size and parameter sets. */
+    private fun videoTrack(format: MediaFormat): Mp4Track.Video {
+        val nals = listOf("csd-0", "csd-1").flatMap { key -> format.getByteBuffer(key)?.let { AnnexB.nals(bytesOf(it)) }.orEmpty() }
+        val sps = nals.filter { it.isNotEmpty() && AnnexB.type(it) == 7 }
+        val pps = nals.filter { it.isNotEmpty() && AnnexB.type(it) == 8 }
+        check(sps.isNotEmpty() && pps.isNotEmpty()) { "the H.264 encoder gave no parameter sets" }
+        return Mp4Track.Video(format.getInteger(MediaFormat.KEY_WIDTH), format.getInteger(MediaFormat.KEY_HEIGHT), sps, pps, frameUs)
+    }
+
+    /** The AAC track [format] (the encoder's output format) describes. */
+    private fun audioTrack(format: MediaFormat): Mp4Track.Audio {
+        val config = format.getByteBuffer("csd-0")?.let { bytesOf(it) } ?: error("the AAC encoder gave no codec config")
+        val bitrate = if (format.containsKey(MediaFormat.KEY_BIT_RATE)) format.getInteger(MediaFormat.KEY_BIT_RATE) else 0
+        return Mp4Track.Audio(format.getInteger(MediaFormat.KEY_SAMPLE_RATE), format.getInteger(MediaFormat.KEY_CHANNEL_COUNT), config, bitrate)
+    }
+
+    private fun bytesOf(buffer: ByteBuffer): ByteArray = ByteArray(buffer.remaining()).also { buffer.duplicate().get(it) }
 
     /** The sound will have no samples after all: start with the picture alone rather than wait. */
     fun noAudio() = synchronized(lock) { core.noAudio() }
@@ -107,10 +125,10 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
         }
         val capturedNanos = frameNanos - frameOffsetNanos
         val mappedUs = soundClock?.fileUsAt(capturedNanos) ?: ((capturedNanos - videoStartNanos) / 1000L)
-        // MediaMuxer takes a frame's time as its decoding time too, and its writer ends the track
-        // as malformed at the first that goes back ("out of order frames"). The sound's timeline
-        // moves by under a millisecond as its fit improves, frames are 16 ms or more apart; hold
-        // the order regardless, since one step back would end the picture.
+        // The track's frames are in time order, each lasting until the next (there are no
+        // B-frames), and its index holds no negative durations. The sound's timeline moves by
+        // under a millisecond as its fit improves, frames are 16 ms or more apart; hold the order
+        // regardless, since one step back would garble the picture there.
         val ptsUs = maxOf(mappedUs, lastVideoPtsUs + 1)
         lastVideoPtsUs = ptsUs
         core.writeVideo(sample(buffer, info), ptsUs, info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0)
@@ -142,7 +160,7 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
 
     /**
      * Makes [file] now, so a folder the MP4 can't be made in fails the start of the take, not a
-     * moment into it, when the first samples are ready ([MediaMuxer] makes it again then).
+     * moment into it, when the first samples are ready ([Mp4Writer] starts it afresh then).
      */
     fun checkWritable() {
         file.absoluteFile.parentFile?.mkdirs()
@@ -176,45 +194,15 @@ class AvMuxer(private val file: File, orientationHint: Int, fps: Int) {
     }
 
     companion object {
-        /**
-         * How large a file may grow where 4 GiB (less a byte) is the most it can hold: 90 % of it.
-         * Before Android 11, MediaMuxer's writer gives a file with 32-bit offsets that limit
-         * implicitly and then stops taking samples at 95 % of it (it counts such a file as
-         * "streamable"), 4.08 GB; 90 % keeps the split, with its margin, before that.
-         */
-        private const val MAX_32BIT_FILE = ((1L shl 32) - 1) / 100 * 90
+        /** The most a FAT32 file holds: 4 GiB less a byte. */
+        private const val MAX_FAT32_FILE = (1L shl 32) - 1
 
         /**
-         * How large one MP4 may grow in [dir]. Before Android 11 MediaMuxer's writer used 32-bit
-         * offsets, which stop a file short of 4 GiB. A removable card may be FAT32, which can't
-         * hold more either; whether it is can't be read through Android's API, so files there are
-         * kept under it too. Elsewhere there's no limit worth the name.
+         * How large one MP4 may grow in [dir]. [Mp4Writer] has 64-bit offsets, so only the file
+         * system limits it: a removable card may be FAT32, whose files stop short of 4 GiB (and
+         * whether it is can't be read through Android's API). Elsewhere there's no limit worth
+         * the name.
          */
-        fun fileSizeLimit(dir: File): Long {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return MAX_32BIT_FILE
-            return if (SaveFolders.onRemovableStorage(dir)) MAX_32BIT_FILE else Long.MAX_VALUE
-        }
+        fun fileSizeLimit(dir: File): Long = if (SaveFolders.onRemovableStorage(dir)) MAX_FAT32_FILE else Long.MAX_VALUE
     }
-}
-
-/** One MP4 written by `MediaMuxer`. */
-private class MediaMuxerPart(file: File, orientationHint: Int) : Mp4Part<MediaFormat> {
-    private val muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).apply {
-        setOrientationHint(orientationHint)
-    }
-    private val info = MediaCodec.BufferInfo()
-
-    override fun addTrack(format: MediaFormat): Int = muxer.addTrack(format)
-
-    override fun start() = muxer.start()
-
-    override fun write(track: Int, data: ByteBuffer, ptsUs: Long, keyFrame: Boolean) {
-        // MediaMuxer reads the sample at info.offset from the buffer's start, not its position.
-        info.set(data.position(), data.remaining(), ptsUs, if (keyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
-        muxer.writeSampleData(track, data, info)
-    }
-
-    override fun stop() = muxer.stop()
-
-    override fun release() = muxer.release()
 }

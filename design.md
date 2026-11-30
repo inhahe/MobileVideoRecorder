@@ -22,8 +22,9 @@ recorder's own capture code, and puts the two into one MP4 itself.
 | `VideoRecording.kt` | One take: starts the sound first, then the encoder and the camera's drawing into it; on stop, stops the camera's drawing (waiting for the session switch), ends the encoder, the sound, the muxer. Keeps what was recorded after an error; deletes a file with no picture. |
 | `VideoEncoder.kt` | `MediaCodec` H.264 with an input surface (keyframe every second, no B-frames asked for); a drain thread moves frames into the muxer. The encoder is the one `AvcEncoder.pick` names for the size and frame rate (`findEncoderForFormat`), which is also what `CameraCatalog` asks when deciding what to offer, so an offered choice is one the encoder used takes. Each encoded frame's `presentationTimeUs` is the camera's timestamp for it. |
 | `AudioCapture.kt` | The voice recorder's capture (`AudioRecord`, `CaptureLoop`, `Gain`, `ClipRecord`, the meter) plus the alignment (`Aligner`) and the AAC encoder into the muxer (`AacTrack`), and the optional WAV (`WavPcmEncoder`). |
-| `AvMuxer.kt` | The MP4, shared by two threads: synchronized; sets time 0 at the first video frame and finds that frame's clock; `MediaMuxer` behind `Mp4Part`. Finishing writes the MP4's index (without it nothing plays). |
-| `MuxCore.kt` | Pure: what goes into the file when. The file starts once the picture's format and first frame and the sound's first *sample* are in (or the sound has ended without one): `MediaMuxer` takes no track after starting, and before Android 11 a track with no samples makes it refuse to finish the file. Sound is written behind the picture (a sample waits until the picture reaches its time), so at the end the sound past the last frame is left out. Picture held more than 10 s for a sound that never comes goes on without it. A file nearing its size limit ends at the next keyframe, and the take goes on in a new file from there (see *Files*). |
+| `AvMuxer.kt` | The MP4, shared by two threads: synchronized; sets time 0 at the first video frame and finds that frame's clock; turns the encoders' formats into `Mp4Track`s; `Mp4Writer` behind `Mp4Part`. |
+| `Mp4Writer.kt` | Pure: the app's own MP4 writer, a "hybrid" MP4 (see *Files*): fragmented while recording, an ordinary MP4 once finished. Also `AnnexB` (the encoder's start codes to MP4's lengths) and the box builder. Tested with real streams through ffprobe and ffmpeg where they are installed. |
+| `MuxCore.kt` | Pure: what goes into the file when. The file starts once the picture's format and first frame and the sound's first *sample* are in (or the sound has ended without one): a file takes no track once its header is written, and a sound track with no samples has no place in it. Sound is written behind the picture (a sample waits until the picture reaches its time), so at the end the sound past the last frame is left out. Picture held more than 10 s for a sound that never comes goes on without it. A file nearing its size limit ends at the next keyframe, and the take goes on in a new file from there (see *Files*). |
 | `AvTiming.kt` | Pure: `frameClockOffset` (which clock a camera frame is on), `orientationHint`. |
 | `SoundClock.kt` | Pure: the sound's capture times through the take, fitted from `getTimestamp` readings; finds sound lost on the way, and places the picture on the sound's timeline (see *Sync*). |
 | `VideoFormats.kt` | Pure: `VideoSize`, the sizes/fps/bitrates offered, the default bitrate, the preview's size. |
@@ -60,8 +61,8 @@ captured sound frame's time in `TIMEBASE_MONOTONIC`.
   frame.
 - The AAC encoder's priming: an encoder's first output holds frames of its own from before the
   first input's sound (about 2000 at 48 kHz for Android's own, which says nothing of it), yet is
-  stamped with the first input's time, and players don't trim it unless the file says to, which
-  `MediaMuxer` can't. The MP4's sound would play that much late (40 ms at 48 kHz), the WAV not.
+  stamped with the first input's time, and players don't trim it unless the file says to (and
+  not every one heeds it then). The MP4's sound would play that much late (40 ms at 48 kHz), the WAV not.
   So `AacPriming` measures it on the phone: a click through the encoder and back through a
   decoder. `AacPrimingStore` (process-wide) measures each format in the background once in each
   run of the app, never during a take (an encoder can be updated without Android, and a bad value
@@ -117,12 +118,21 @@ rate the AAC encoder claims but doesn't do. The WAV, when kept, has the capture 
 
 ## Files
 
-- One take is one MP4, unless it outgrows what a file can hold where it is saved
-  (`AvMuxer.fileSizeLimit`): 4 GiB before Android 11, whose `MediaMuxer` writer used 32-bit
-  offsets, and on a removable card, which may be FAT32 (Android's API can't tell FAT32 from
-  exFAT). There the limit is 90 % of 4 GiB, 3.87 GB, since before Android 11 the writer stops a
-  file at 95 % of its implicit 4 GiB. Within 64 MB of the limit (room for the index and for the
-  picture until the next keyframe, at most a second), the file ends at the next keyframe and the take goes on in
+- The MP4 is the app's own (`Mp4Writer`), not `MediaMuxer`'s: a "hybrid" MP4, as OBS calls it.
+  While recording it is a fragmented MP4: an index-less `moov` (with `mvex`) up front, then a
+  fragment about every second, each a `moof` (its own small index) and an `mdat` with its samples,
+  starting at a keyframe and written in one go, and pushed to the disk itself every five. A take
+  cut off at any moment (a crash, the battery dying, the app killed) is a fragmented MP4 that
+  plays to the last whole fragment, about a second before. When the take ends normally, the whole
+  index is written at the end as an ordinary `moov`, with 64-bit offsets, and then the first
+  `moov` and every `moof` are turned into `free` boxes, which readers skip: an ordinary MP4 with
+  its samples in many `mdat` boxes, which any editor reads. The order keeps it playable
+  throughout: until the first `moov` is turned, readers use it and the fragments. MediaMuxer
+  can't write fragments, hence the writer of its own.
+- One take is one MP4, however long, unless it is saved on a removable card, which may be FAT32
+  (Android's API can't tell FAT32 from exFAT), whose files stop short of 4 GiB
+  (`AvMuxer.fileSizeLimit`). Within 64 MB of that (room for the index and for the picture until
+  the next keyframe, at most a second), the file ends at the next keyframe and the take goes on in
   `<name>_part2.mp4`, `_part3`, ..., each starting at 0 with a keyframe. The sound before the
   keyframe goes to the old file, which stays open until the sound has passed that point.
 - The WAV (`WavTrack`) is one file however long the take: past 4 GiB (six hours of 48 kHz
@@ -149,11 +159,10 @@ isn't in front, so a foreground service would not keep the picture going. Stoppi
 main thread (it waits for the camera and the encoders), and the result comes back as a snackbar
 with **Play** (a `FileProvider` URI to the video player).
 
-A take's MP4 gets its index only when the take ends, and without one none of it plays. So an
-uncaught exception on any thread finishes the take in progress before Android's own handler ends
-the process (`VideoRecording.guardAgainstCrashes`). A process killed outright (the battery, a
-task killer) can't be helped: its MP4 is lost, while the WAV, written as it goes, plays to where
-it stopped.
+A take cut off anyhow plays to its last whole fragment (*Files*). An uncaught exception on any
+thread does better: it finishes the take in progress, into an ordinary MP4, before Android's own
+handler ends the process (`VideoRecording.guardAgainstCrashes`). The WAV is written as it goes
+and plays to where it stopped.
 
 ## Signing
 
@@ -180,3 +189,6 @@ What the JVM tests can't reach, in the order worth checking:
    must look as the preview did when locked (no jump in brightness or colour as it starts).
 6. **WAV without All files access:** the WAV lands in Recordings/VideoRecordings and the message
    says so.
+7. **A take cut off:** start a take, and 20 s in force-stop the app (Settings › Apps › Video
+   Recorder › Force stop): the MP4 must play to about 19 s. And a normal take must open in the
+   editor you use (an ordinary MP4, with its samples in many `mdat` boxes).

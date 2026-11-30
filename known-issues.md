@@ -8,13 +8,6 @@ Open bugs, limits and debt, each with where it lives and what fixing it would ta
   Splitting at 4 GB can only be seen on Android 10 or a removable card, and the gap filling only
   when the input really loses sound.
 
-- **A take killed outright loses its MP4.** An MP4's index is written when the take ends: a
-  crash finishes the take first (`VideoRecording.guardAgainstCrashes`), but a process killed
-  outright (the battery dying, a task killer) leaves an MP4 with none, which nothing plays (the WAV
-  survives). Ending a file every N minutes as well as at the size limit (`MuxCore` already splits)
-  would bound the loss to the last part, at the cost of joining parts for every long take: a
-  choice for the user, so not done unasked.
-
 - **No pause.** The voice recorder pauses; a video here can only be stopped. Pausing would mean
   holding the camera's drawing into the encoder and shifting every later timestamp back by the
   paused span, in both tracks.

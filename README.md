@@ -47,11 +47,13 @@ videos came out silent while Voice Recorder recorded the same mic fine.
 - **Any folder:** choose where videos go with the built-in folder navigator (needs "All files
   access"); they also show up in the gallery.
 - **After each video:** its name and length, a **Play** button, and what went wrong if anything did.
-- **Long takes:** where a file can't pass 4 GB (Android 10 and older, or a removable card), a
+- **Nothing lost to a crash or a dead battery:** the video is written in one-second fragments as
+  it records, so a take cut off any way at all still plays up to about a second before. A take
+  ended normally becomes an ordinary MP4 that any editor reads; should the app itself crash, it
+  finishes the file that way first.
+- **Long takes:** one file, however long. On an SD card, which may not hold a file of 4 GB, a
   longer take goes on in `<name>_part2.mp4`, `_part3`, ..., each starting on a keyframe, so nothing
   is lost and the parts join cleanly in an editor.
-- **Crashes:** should the app crash mid-take, it finishes the take's file first, so what was
-  recorded plays.
 - **Storage running out:** the recording is stopped and saved while there is still room to finish
   the file (a file cut off by a full disk wouldn't play), and Record says so up front when there
   is too little space to start.

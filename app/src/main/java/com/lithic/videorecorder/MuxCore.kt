@@ -3,10 +3,10 @@ package com.lithic.videorecorder
 import java.nio.ByteBuffer
 
 /**
- * One MP4 file being written: `MediaMuxer` in the app ([AvMuxer]), a fake in the tests. Called in
- * the order `MediaMuxer` takes: tracks, start, samples, stop, release.
+ * One MP4 file being written: [Mp4Writer] in the app, a fake in the tests. Called in this order:
+ * tracks, start, samples, stop, release.
  *
- * @param F the type a track's format comes in (`MediaFormat` in the app).
+ * @param F the type a track's format comes in ([Mp4Track] in the app).
  */
 interface Mp4Part<F> {
     /** Adds a track of [format]; returns its index. */
@@ -25,13 +25,13 @@ interface Mp4Part<F> {
 
 /**
  * How a take's encoded picture and sound go into its MP4 files, in the take's time (microseconds
- * from the picture's first frame), apart from `MediaMuxer` so it can be tested on the JVM. Not
- * thread-safe: [AvMuxer] calls it under its lock.
+ * from the picture's first frame), apart from the files themselves ([Mp4Part]) so it can be
+ * tested without them. Not thread-safe: [AvMuxer] calls it under its lock.
  *
  * - The first file starts once the picture's format and first sample are in and the sound's first
- *   sample has come, or the sound has ended without one: `MediaMuxer` takes no track once it has
- *   started, and before Android 11 it refuses to finish a file with a track that has no samples,
- *   leaving none of it playable. Samples that come before are held, copied.
+ *   sample has come, or the sound has ended without one: a file takes no track once it has
+ *   started (its header is written then), and a sound track with no samples has no place in it.
+ *   Samples that come before are held, copied.
  * - The sound is written behind the picture: a sound sample waits until the picture has reached
  *   its time. So at the end, sound past the picture's last frame can be left out, and the take
  *   ends with both: the camera stops a moment before the sound does.
@@ -39,8 +39,8 @@ interface Mp4Part<F> {
  *   from that keyframe, each file's times counting from its own start. The sound before the
  *   keyframe's time goes to the old file, which stays open until the sound has passed it.
  *
- * @param openPart opens file number `n` of the take, from 0 (`MediaMuxer` creates it then: a take
- *   that never starts leaves no file).
+ * @param openPart opens file number `n` of the take, from 0 (a take that never starts leaves
+ *   none).
  * @param frameUs one frame's length: how long the last frame lasts.
  * @param partLimitBytes how large one file may grow; [Long.MAX_VALUE] for no limit.
  */
@@ -294,8 +294,8 @@ class MuxCore<F>(
         private const val MAX_AUDIO_LEAD_US = 30_000_000L
 
         /**
-         * Room kept below a file's limit: for the index `MediaMuxer` writes at the end (a few MB
-         * for an hour), and for the picture until the next keyframe (a second, 8 MB at 60 Mbit/s).
+         * Room kept below a file's limit: for the index written at the end (a few MB for an
+         * hour), and for the picture until the next keyframe (a second, 8 MB at 60 Mbit/s).
          */
         const val PART_MARGIN_BYTES = 64L shl 20
 
