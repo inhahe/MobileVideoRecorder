@@ -24,7 +24,8 @@ recorder's own capture code, and puts the two into one MP4 itself.
 | `LevelMonitor.kt` | The sound before a take: the chosen input read as the take would read it (rate, channels, processing, gain) into the meter and the clip lights, keeping nothing; `MainActivity.refreshMonitor` runs it while the screen is up and no take records (setting: *Level meter before recording*), restarting it when any of that changes, and stops it before the take's own capture starts, since some inputs take one reader at a time. "Listening to:" says which input it really hears. |
 | `AudioCapture.kt` | The voice recorder's capture (`AudioRecord`, `CaptureLoop`, `Gain`, `ClipRecord`, the meter) plus the alignment (`Aligner`) and the AAC encoder into the muxer (`AacTrack`), and the optional WAV (`WavPcmEncoder`). |
 | `AvMuxer.kt` | The MP4, shared by two threads: synchronized; sets time 0 at the first video frame and finds that frame's clock; turns the encoders' formats into `Mp4Track`s; `Mp4Writer` behind `Mp4Part`. |
-| `Mp4Writer.kt` | Pure: the app's own MP4 writer, a "hybrid" MP4 (see *Files*): fragmented while recording, an ordinary MP4 once finished. Also `AnnexB` (the encoder's start codes to MP4's lengths) and the box builder. Tested with real streams through ffprobe and ffmpeg where they are installed. |
+| `Mp4Writer.kt` | Pure: the app's own MP4 writer, a "hybrid" MP4 (see *Files*): fragmented while recording, an ordinary MP4 once finished. Also `AnnexB` (the encoder's start codes to MP4's lengths, one copy per sample) and the box builder. Tested with real streams through ffprobe and ffmpeg where they are installed. |
+| `WriteQueue.kt` | Pure: a file's writes run in order on a thread of their own, so the threads that hand `Mp4Writer` samples (under `AvMuxer`'s lock, the capture thread's among them) never wait for a stalled disk; a caller waits only once 64 MB are queued. The first failure ends the writing and is thrown to the next caller. |
 | `MuxCore.kt` | Pure: what goes into the file when. The file starts once the picture's format and first frame and the sound's first *sample* are in (or the sound has ended without one): a file takes no track once its header is written, and a sound track with no samples has no place in it. Sound is written behind the picture (a sample waits until the picture reaches its time), so at the end the sound past the last frame is left out. Picture held more than 10 s for a sound that never comes goes on without it. A file nearing its size limit ends at the next keyframe, and the take goes on in a new file from there (see *Files*). |
 | `Pauses.kt` | Pure: the take's pauses, in time and in the sound's frames, for both tracks to leave out alike (see *Pause*). |
 | `AvTiming.kt` | Pure: `frameClockOffset` (which clock a camera frame is on), `orientationHint`, and `buttonTurn`/`nearestRotation` (how far the controls turn, with 30° of capture so they don't flutter near 45°). |
@@ -123,9 +124,16 @@ rate the AAC encoder claims but doesn't do. The WAV, when kept, has the capture 
 - The MP4 is the app's own (`Mp4Writer`), not `MediaMuxer`'s: a "hybrid" MP4, as OBS calls it.
   While recording it is a fragmented MP4: an index-less `moov` (with `mvex`) up front, then a
   fragment about every second, each a `moof` (its own small index) and an `mdat` with its samples,
-  starting at a keyframe and written in one go, and pushed to the disk itself every five. A take
-  cut off at any moment (a crash, the battery dying, the app killed) is a fragmented MP4 that
-  plays to the last whole fragment, about a second before. When the take ends normally, the whole
+  starting at a keyframe and written in one go, and pushed to the disk itself every five. A
+  fragment ends at the first keyframe once it holds a second of picture, less half a frame (so a
+  keyframe a hair early still ends one), or at any frame past 5 s or 32 MB (an encoder that
+  stops making keyframes must not pile the take up in memory). The writing is done on a thread
+  of its own (`WriteQueue`). A take cut off at any moment (a crash, the battery dying, the app
+  killed) is a fragmented MP4 that plays to its last whole fragment: the picture to a second or
+  two before the end, the sound to two seconds less (held back for gaps: *Sync*), and a
+  power cut may also lose what wasn't yet pushed to the disk, up to five fragments. A part
+  ended mid-take (a split, below) is finished in the background; the take's end waits for it.
+  When the take ends normally, the whole
   index is written at the end as an ordinary `moov`, with 64-bit offsets, and then the first
   `moov` and every `moof` are turned into `free` boxes, which readers skip: an ordinary MP4 with
   its samples in many `mdat` boxes, which any editor reads. The order keeps it playable
@@ -149,9 +157,10 @@ rate the AAC encoder claims but doesn't do. The WAV, when kept, has the capture 
   kind of file it is for, and Movies (the default folder), DCIM and Pictures take no sound. Then the
   WAV goes to the same volume's Recordings (Music before Android 12), in a folder named as the
   video's, and the message after the take says where (`SaveFolders.wavDirectory`).
-- A file whose storage fills before its index is written can't be played. While recording, the
-  free space is checked every second; below 64 MB plus five seconds of the take's data, the take
-  is stopped and saved. Record refuses to start with less than twice that.
+- A file whose storage fills before its index is written stays a fragmented MP4 (it plays, but
+  isn't an ordinary one). While recording, the free space is checked every second; below 64 MB
+  plus five seconds of the take's data, the take is stopped and saved. Record refuses to start
+  with less than twice that.
 
 ## Pause
 
@@ -205,5 +214,7 @@ What the JVM tests can't reach, in the order worth checking:
 6. **WAV without All files access:** the WAV lands in Recordings/VideoRecordings and the message
    says so.
 7. **A take cut off:** start a take, and 20 s in force-stop the app (Settings › Apps › Video
-   Recorder › Force stop): the MP4 must play to about 19 s. And a normal take must open in the
-   editor you use (an ordinary MP4, with its samples in many `mdat` boxes).
+   Recorder › Force stop): the MP4's picture must play to 18 or 19 s and its sound to 16 or 17 s,
+   in step (clap a few seconds before stopping it), and the WAV must end near where the MP4's
+   sound does. And a normal take must open in the editor you use (an ordinary MP4, with its
+   samples in many `mdat` boxes).

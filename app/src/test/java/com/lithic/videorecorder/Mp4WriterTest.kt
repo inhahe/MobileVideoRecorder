@@ -184,6 +184,42 @@ class Mp4WriterTest {
         assertTrue("the header announces fragments", find(bytes, moov.offset.toInt() + 8, (moov.offset + moov.size).toInt(), "mvex") != null)
     }
 
+    /** Writes [frames] of picture alone, [frameUs] apart, keyframes where [key] says; not finished. */
+    private fun writePicture(file: File, frames: Int, frameUs: Long, key: (Int) -> Boolean): Mp4Writer {
+        val w = Mp4Writer(file, 0)
+        val v = w.addTrack(video)
+        w.start()
+        for (i in 0 until frames) w.write(v, ByteBuffer.wrap(frame(i, key(i))), i * frameUs, key(i))
+        return w
+    }
+
+    @Test
+    fun keyframesAHairUnderASecondApartStillMakeAFragmentASecond() {
+        // 30 frames of 33 333 us: a keyframe each 999 990 us, as a camera's clock may put them.
+        val file = tmp.newFile("hair.mp4")
+        writePicture(file, frames = 180, frameUs = 33_333, key = { it % 30 == 0 }).release()
+        // Six seconds: fragments ended at the keyframes 1 to 5 s in (the sixth is still gathering).
+        assertEquals(5, topBoxes(file).count { it.type == "moof" })
+    }
+
+    @Test
+    fun anEncoderThatStopsMakingKeyframesStillHasItsTakeWritten() {
+        val file = tmp.newFile("keyless.mp4")
+        // One keyframe, then twelve seconds without another.
+        writePicture(file, frames = 360, frameUs = 33_333, key = { it == 0 }).release()
+        assertEquals(2, topBoxes(file).count { it.type == "moof" }) // at 5 s and 10 s
+        // Finished, the index holds every frame, and the one keyframe.
+        val done = tmp.newFile("keyless-done.mp4")
+        writePicture(done, frames = 360, frameUs = 33_333, key = { it == 0 }).apply { stop(); release() }
+        val bytes = done.readBytes()
+        val moov = topBoxes(done).last()
+        val (trakStart, trakEnd) = find(bytes, moov.offset.toInt() + 8, (moov.offset + moov.size).toInt(), "trak")!!
+        val (stsz, _) = find(bytes, trakStart + 8, trakEnd, "mdia", "minf", "stbl", "stsz")!!
+        assertEquals(360, ByteBuffer.wrap(bytes, stsz + 16, 4).int)
+        val (stss, _) = find(bytes, trakStart + 8, trakEnd, "mdia", "minf", "stbl", "stss")!!
+        assertEquals(1, ByteBuffer.wrap(bytes, stss + 12, 4).int)
+    }
+
     // --- with ffmpeg: real streams, read by ffprobe ---------------------------------------------
 
     private fun tool(vararg args: String): Pair<Int, String> {

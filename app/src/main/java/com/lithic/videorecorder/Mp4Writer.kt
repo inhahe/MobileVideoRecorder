@@ -106,12 +106,16 @@ object AnnexB {
 
 /**
  * One MP4 file, written so that a take cut off at any moment (the app killed, the battery dead)
- * still plays up to about a second before, and a take ended normally is an ordinary MP4 that any
- * editor reads: a "hybrid" MP4, as OBS calls it.
+ * still plays, all but its last moments, and a take ended normally is an ordinary MP4 that any
+ * editor reads: a "hybrid" MP4, as OBS calls it. What a take cut off loses here is the fragment
+ * being gathered (a second of picture, about), and, if the phone itself stops at once, what
+ * wasn't yet pushed to the disk itself (every [syncEveryFragments] fragments): an app that is
+ * killed has its writes kept by Android, a phone whose battery dies may not.
  *
  * While recording it is a fragmented MP4: an index-less `moov` (with `mvex`) up front, then a
  * fragment about every [fragmentUs] of picture, each a `moof` (that fragment's own small index)
- * and an `mdat` with its samples, starting at a keyframe and written in one go. On [stop] the
+ * and an `mdat` with its samples, starting at a keyframe (as a rule: see [fragmentDue]) and
+ * written in one go. On [stop] the
  * whole index is written at the end as an ordinary `moov` (64-bit offsets: no 4 GiB limit), and
  * then the first `moov` and every `moof` are turned into `free` boxes, which readers skip: what is
  * left is an ordinary MP4 with its samples in many `mdat` boxes. The order keeps it playable
@@ -126,7 +130,7 @@ object AnnexB {
  * Called the way [Mp4Part] says, from one thread at a time ([AvMuxer] holds its lock).
  *
  * @param rotationDegrees how far players should turn the picture, clockwise: 0, 90, 180 or 270.
- * @param fragmentUs the picture a fragment holds, at least (it ends at the next keyframe after).
+ * @param fragmentUs the picture a fragment holds, about (it ends at the first keyframe after).
  * @param syncEveryFragments how many fragments are written between pushes to the disk itself.
  * @param maxQueuedBytes how much may wait to be written before a write waits for the disk.
  */
@@ -223,16 +227,25 @@ class Mp4Writer(
         val bytes = if (t.video) AnnexB.toMp4Sample(data) else data.copyRemaining()
         val ticks = t.ticks(ptsUs)
         if (t.firstTicks < 0) t.firstTicks = ticks
-        if (t.video && keyFrame && fragmentDue(t, ptsUs)) writeFragment(videoNext = ticks, final = false)
+        if (t.video && fragmentDue(t, ptsUs, keyFrame)) writeFragment(videoNext = ticks, final = false)
         t.pending.add(Pending(bytes, ticks, keyFrame))
         t.pendingBytes += bytes.size
     }
 
-    /** Whether the fragment so far, of video track [t], is long enough to end before a keyframe at [ptsUs]. */
-    private fun fragmentDue(t: TrackState, ptsUs: Long): Boolean {
+    /**
+     * Whether the fragment so far ends before the picture's sample at [ptsUs] ([t] is the picture's
+     * track): at a keyframe once it holds [fragmentUs] of picture, less half a frame, so that
+     * keyframes a second apart by a clock a hair slow still end one each second; at any frame
+     * once it holds [MAX_FRAGMENT_US] or [MAX_FRAGMENT_BYTES], so that an encoder that stops
+     * making keyframes doesn't pile the take up in memory, unwritten. (A fragment may start with
+     * a frame that leans on the one before: its flags say so.)
+     */
+    private fun fragmentDue(t: TrackState, ptsUs: Long, keyFrame: Boolean): Boolean {
         val first = t.pending.firstOrNull() ?: return false
-        val heldUs = (ptsUs - first.ticks * 1_000_000L / t.timescale)
-        return heldUs >= fragmentUs || tracks.sumOf { it.pendingBytes } >= MAX_FRAGMENT_BYTES
+        val heldUs = ptsUs - first.ticks * 1_000_000L / t.timescale
+        if (heldUs >= MAX_FRAGMENT_US || tracks.sumOf { it.pendingBytes } >= MAX_FRAGMENT_BYTES) return true
+        val halfFrameUs = (t.spec as Mp4Track.Video).frameUs / 2
+        return keyFrame && heldUs >= fragmentUs - halfFrameUs
     }
 
     /**
@@ -614,8 +627,11 @@ class Mp4Writer(
         private const val MOVIE_TIMESCALE = 1000
         private const val AAC_FRAME = 1024
 
-        /** A fragment ends at the next keyframe past this much data, however short. */
+        /** A fragment ends past this much data, at the next frame, keyframe or not. */
         private const val MAX_FRAGMENT_BYTES = 32L shl 20
+
+        /** A fragment ends past this much picture, at the next frame, keyframe or not. */
+        private const val MAX_FRAGMENT_US = 5_000_000L
 
         /**
          * How much may wait to be written: several seconds of the highest bitrate (100 Mbit/s is

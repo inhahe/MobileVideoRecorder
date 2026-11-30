@@ -56,10 +56,14 @@ videos came out silent while Voice Recorder recorded the same mic fine.
   plays straight through, the paused stretch left out of the picture and the sound alike, in step,
   and the timer counts only what is recorded.
 - **After each video:** its name and length, a **Play** button, and what went wrong if anything did.
-- **Nothing lost to a crash or a dead battery:** the video is written in one-second fragments as
-  it records, so a take cut off any way at all still plays up to about a second before. A take
-  ended normally becomes an ordinary MP4 that any editor reads; should the app itself crash, it
-  finishes the file that way first.
+- **Next to nothing lost to a crash or a dead battery:** the video is written in one-second
+  fragments as it records, so a take cut off any way at all still plays: the picture to a second
+  or two before the end, the sound to a couple of seconds less (it is held back a moment, to put
+  silence exactly where an input lost some), and the WAV likewise. A phone that loses power at
+  once may also lose the last few seconds Android hadn't yet written to the storage. A take ended
+  normally becomes an ordinary MP4 that any editor reads; should the app itself crash, it
+  finishes the file that way first. A take cut off stays a fragmented MP4: it plays, but some
+  players can't seek in it, and some editors want it converted first.
 - **Long takes:** one file, however long. On an SD card, which may not hold a file of 4 GB, a
   longer take goes on in `<name>_part2.mp4`, `_part3`, ..., each starting on a keyframe, so nothing
   is lost and the parts join cleanly in an editor.
