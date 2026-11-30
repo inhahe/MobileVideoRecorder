@@ -152,8 +152,11 @@ rate the AAC encoder claims but doesn't do. The WAV, when kept, has the capture 
 - The WAV (`WavTrack`) is one file however long the take: past 4 GiB (six hours of 48 kHz
   stereo), where RIFF's 32-bit sizes stop, it is finished as RF64 (EBU Tech 3306: `RF64` for
   `RIFF`, a `ds64` chunk in the place a `JUNK` chunk held, with the 64-bit sizes), which ffmpeg,
-  libsndfile, Audacity and most editors read. On a removable card, which may be FAT32 and hold no
-  file of 4 GiB, it goes on in `<name>_part2.wav`, ... instead. A WAV write that fails
+  libsndfile, Audacity and most editors read; from 4 GiB on the header is rewritten as RF64 with
+  the sizes so far every second of sound, so a take cut off past 4 GiB is RF64 already, all but
+  its last second (below that, its "unknown" sizes read to the end of the file). On a removable
+  card, which may be FAT32 and hold no file of 4 GiB, it goes on in `<name>_part2.wav`, ...
+  instead. A WAV write that fails
   (a card removed) ends the WAV, keeping what it got, not the take: the WAV is a copy, and the
   video has its own sound.
 - The WAV goes beside the video, except where Android won't let the app make a sound file:
