@@ -100,6 +100,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        welcomeShown = savedInstanceState?.getBoolean(STATE_WELCOME_SHOWN) ?: false
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
         settings = Settings(this)
@@ -152,8 +153,9 @@ class MainActivity : AppCompatActivity() {
 
         supportFragmentManager.setFragmentResultListener(DirectoryPickerDialog.REQUEST_KEY, this) { _, result ->
             settings.saveDirectory = DirectoryPickerDialog.pathOf(result)
-            settings.firstRunComplete = true
             refreshUi()
+            // The first run is complete only once nothing is missing, which setting up decides.
+            advanceSetup()
         }
     }
 
@@ -162,10 +164,9 @@ class MainActivity : AppCompatActivity() {
         audioManager().registerAudioDeviceCallback(deviceCallback, handler)
         orientationListener.enable()
         handler.post(timerTick)
-        if (leftForSettings) {
-            leftForSettings = false
-        } else {
-            permissionsAsked = false
+        if (!leftForSettings) {
+            // Not while a request is out: its answer is still to come, for this visit.
+            if (!requesting) permissionsAsked = false
             storageOffered = false
         }
         if (binding.preview.isAvailable) openCamera()
@@ -173,6 +174,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Back from the settings screen (or it never left: some builds' finish at once).
+        leftForSettings = false
         refreshUi()
         advanceSetup()
     }
@@ -186,7 +189,15 @@ class MainActivity : AppCompatActivity() {
         if (recording != null) stopRecording() else closeCamera()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // A recreated screen goes on with the step that was due, not the welcome again.
+        outState.putBoolean(STATE_WELCOME_SHOWN, welcomeShown)
+    }
+
     override fun onDestroy() {
+        // Not leaked across a recreation: the new screen's advanceSetup() raises it again.
+        setupDialog?.dismiss()
         super.onDestroy()
         thread(name = "camera-release") { camera.release() }
     }
@@ -735,6 +746,7 @@ class MainActivity : AppCompatActivity() {
                     .setTitle(R.string.welcome_title)
                     .setMessage(R.string.welcome_message)
                     .setPositiveButton(R.string.grant_permissions) { _, _ -> setupDialog = null; advanceSetup() }
+                    .setCancelable(false)
             )
             return
         }
@@ -797,6 +809,7 @@ class MainActivity : AppCompatActivity() {
      * is told where to look.
      */
     private fun openAllFilesAccess() {
+        storageOffered = true
         for (intent in listOfNotNull(PermissionUtil.allFilesAccessIntent(this), PermissionUtil.allFilesAccessListIntent())) {
             try {
                 allFilesAccessLauncher.launch(intent)
@@ -832,6 +845,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val TICK_MS = 200L
         private const val PICKER_TAG = "dir_picker"
+        private const val STATE_WELCOME_SHOWN = "welcomeShown"
 
         /** How long a CLIP light stays lit after the last clipped buffer. */
         private const val CLIP_HOLD_MS = 1500L

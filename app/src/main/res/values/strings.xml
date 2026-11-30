@@ -64,7 +64,7 @@
     <string name="welcome_title">Welcome</string>
     <string name="welcome_message">Video Recorder records video with the sound taken the way Voice Recorder takes it: from the input you choose, a USB microphone for one, at the sample rate you choose. It needs the camera, the microphone, and access to the folder you save into.</string>
     <string name="grant_permissions">Grant permissions</string>
-    <string name="permissions_needed">Video Recorder needs the camera and the microphone to record.</string>
+    <string name="permissions_needed">Video Recorder needs the camera and the microphone to record. If no request appeared, allow them in App info › Permissions.</string>
     <string name="all_files_title">Storage access</string>
     <string name="all_files_message">To save videos into any folder you pick, please enable "Allow access to manage all files" on the next screen.</string>
     <string name="open_settings">Open settings</string>
