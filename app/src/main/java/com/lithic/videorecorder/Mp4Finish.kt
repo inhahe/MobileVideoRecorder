@@ -209,7 +209,8 @@ internal object Mp4Finish {
      * Reads [f]'s boxes as far as they are whole, and each fragment's index, into the tracks'
      * indexes if [index]. A file the take never got its header into is [FileState.EMPTY]; one
      * laid out otherwise than this app writes, or that a take cut off couldn't have left (more
-     * than [maxCutBytes] past its last whole sample: [MAX_CUT_BYTES], less in the tests),
+     * past its last whole sample than [cutAllowance] for the samples it holds, [maxCutBytes] being
+     * the part that doesn't grow with them: [MAX_CUT_BYTES], less in the tests),
      * [FileState.UNKNOWN].
      */
     private fun layout(f: RandomAccessFile, index: Boolean, maxCutBytes: Long): Layout {
@@ -330,7 +331,7 @@ internal object Mp4Finish {
         }
         // More to cut away than a take cut off can leave (its last fragment, an index half
         // written): a damaged size, not a cut. Left alone, rather than cut, or deleted as empty.
-        if (length - keptEnd > maxCutBytes) return Layout(FileState.UNKNOWN)
+        if (length - keptEnd > cutAllowance(samples, maxCutBytes)) return Layout(FileState.UNKNOWN)
         val state = if (samples == 0L) FileState.EMPTY else FileState.CUT_OFF
         // A moof whose samples are all cut away is cut away with them: not to be turned free.
         val keptMoofs = moofs.filter { it < keptEnd }
@@ -421,11 +422,16 @@ internal object Mp4Finish {
     private const val MAX_EMPTY_BYTES = 64L shl 10
 
     /**
-     * The most a take cut off can leave past its last whole sample: its last fragment's samples
-     * (32 MB at most, as [Mp4Writer] writes them), an index half written (tens of MB for a take
-     * of many hours), or the growth of a try of the card ([Mp4Writer.MAX_PROBE_GROWTH_BYTES]).
-     * More is a damaged size, not a cut.
+     * What a take cut off with [samples] whole samples can leave past them: its last fragment's
+     * samples (32 MB at most, as [Mp4Writer] writes them), an index half written (at most
+     * [MuxCore.INDEX_BYTES_PER_SAMPLE] a sample), or the growth of a try of the card
+     * ([Mp4Writer.maxProbeGrowth], which stays under this). More is a damaged size, not a cut.
+     * [fixedBytes]: the part that doesn't grow with the take.
      */
+    internal fun cutAllowance(samples: Long, fixedBytes: Long = MAX_CUT_BYTES): Long =
+        fixedBytes + samples * MuxCore.INDEX_BYTES_PER_SAMPLE
+
+    /** The part of [cutAllowance] that doesn't grow with the take. */
     internal const val MAX_CUT_BYTES = 256L shl 20
 
     // Where fields are in this app's version 1 boxes, from the box's start.

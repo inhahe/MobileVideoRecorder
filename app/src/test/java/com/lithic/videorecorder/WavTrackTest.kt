@@ -142,13 +142,15 @@ class WavTrackTest {
 
     @Test
     fun aTryThatCantTellSplitsAndIsMadeAgainAtTheNextPart() {
-        val card = CardAnswer(null)
+        val whys = ArrayList<String>()
+        val card = CardAnswer(null, noAnswer = { whys.add(it) })
         val wav = track(partBytes = 10L * FRAME, grows = null, card = card)
         wav.start()
         wav.write(frames(25), 0, 25 * FRAME)
         assertEquals(3, wav.parts)
         assertEquals(listOf(1, 1, 0), parts.map { it.asked })
         assertNull("nothing learnt of the card", card.bigFiles)
+        assertEquals("the log told each time", 2, whys.size)
     }
 
     private fun frames(n: Int, from: Int = 0) = ByteArray(n * FRAME) { ((from * FRAME + it) % 251).toByte() }

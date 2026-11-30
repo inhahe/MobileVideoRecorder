@@ -18,15 +18,26 @@ class MuxCoreTest {
         /** What [release] throws, if anything: the file couldn't be written. */
         var releaseError: Throwable? = null
 
-        /** What the card turns out to be, once asked: null for no answer yet. */
-        var grows: Boolean? = null
         var probes = 0
+        private var onAnswer: ((Boolean) -> Unit)? = null
+        private var onNoAnswer: ((String) -> Unit)? = null
 
-        override fun startFat32Probe() {
+        /** What the card turns out to be: told once it is asked and this is set (its try has run). */
+        var grows: Boolean? = null
+            set(value) {
+                field = value
+                if (value != null) onAnswer?.invoke(value)
+            }
+
+        /** The try couldn't tell, for the reason [why]. */
+        fun cantTell(why: String) = onNoAnswer?.invoke(why)
+
+        override fun startFat32Probe(onAnswer: (Boolean) -> Unit, onNoAnswer: (why: String) -> Unit) {
             probes++
+            this.onAnswer = onAnswer
+            this.onNoAnswer = onNoAnswer
+            grows?.let(onAnswer)
         }
-
-        override val growsPastFat32: Boolean? get() = if (probes > 0) grows else null
 
         override fun addTrack(format: String): Int {
             check(!started) { "track added after start" }
@@ -357,6 +368,17 @@ class MuxCoreTest {
         repeat(10) { core.writeVideo(data(), 33_333L * it, keyFrame = true) }
         assertEquals(1, parts.size)
         assertEquals(0, parts[0].probes)
+    }
+
+    @Test
+    fun whyATryCouldntTellReachesTheCard() {
+        val whys = ArrayList<String>()
+        val core = takeOnACard(CardAnswer(null, noAnswer = { whys.add(it) }))
+        core.writeVideo(data(), 33_333, keyFrame = false) // the card asked
+        parts[0].cantTell("too little free space")
+        core.writeVideo(data(), 66_666, keyFrame = true)
+        assertEquals(listOf("too little free space"), whys)
+        assertEquals("it splits, as on FAT32", 2, parts.size)
     }
 
     @Test

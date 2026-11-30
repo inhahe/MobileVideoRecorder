@@ -240,11 +240,15 @@ class Mp4WriterTest {
     private fun trying(limit: Long, free: Long): (File) -> Mp4Writer =
         { Mp4Writer(it, 0, creationTime = tryTime, fat32Limit = limit, usableSpace = { free }) }
 
+    /** What the card's try found, or why it couldn't tell. */
+    private class Found(val answer: Boolean?, val why: String?)
+
     /** The take [write] makes in [file] with [made]'s writer, the card tried halfway; what the try found. */
-    private fun tried(file: File, made: (File) -> Mp4Writer): Boolean? {
-        var asked: Mp4Writer? = null
-        write(file, seconds = 3, finish = true, made = made, midway = { it.startFat32Probe(); asked = it })
-        return asked!!.growsPastFat32
+    private fun tried(file: File, made: (File) -> Mp4Writer): Found {
+        var answer: Boolean? = null
+        var why: String? = null
+        write(file, seconds = 3, finish = true, made = made, midway = { it.startFat32Probe({ answer = it }, { why = it }) })
+        return Found(answer, why)
     }
 
     @Test
@@ -253,29 +257,46 @@ class Mp4WriterTest {
         write(plain, seconds = 3, finish = true, made = { Mp4Writer(it, 0, creationTime = tryTime) })
         val file = tmp.newFile("tried.mp4")
         // The temporary folder's disk holds files past the limit.
-        assertEquals(true, tried(file, trying(limit = 4L shl 20, free = Long.MAX_VALUE)))
+        assertEquals(true, tried(file, trying(limit = 4L shl 20, free = Long.MAX_VALUE)).answer)
         // Every sample where it would have been, and no byte more.
         assertArrayEquals(plain.readBytes(), file.readBytes())
     }
 
     @Test
     fun withTooLittleRoomTheCardIsNotTried() {
-        // No answer: the take splits, and nothing is learnt of the card.
-        assertNull(tried(tmp.newFile("full.mp4"), trying(limit = 4L shl 20, free = 0)))
+        // No answer: the take splits, and nothing is learnt of the card; the log says why.
+        val found = tried(tmp.newFile("full.mp4"), trying(limit = 4L shl 20, free = 0))
+        assertNull(found.answer)
+        assertTrue("${found.why}", found.why!!.startsWith("too little free space"))
     }
 
     @Test
     fun aTryThatWouldGrowTheFileTooFarIsNotMade() {
-        val limit = Mp4Writer.MAX_PROBE_GROWTH_BYTES + (1L shl 20)
-        assertNull(tried(tmp.newFile("far.mp4"), trying(limit, free = Long.MAX_VALUE)))
+        // Halfway through 3 s, the file holds a few hundred samples.
+        val limit = Mp4Writer.maxProbeGrowth(samples = 1_000) + (1L shl 20)
+        val found = tried(tmp.newFile("far.mp4"), trying(limit, free = Long.MAX_VALUE))
+        assertNull(found.answer)
+        assertTrue("${found.why}", found.why!!.startsWith("it would grow the file"))
+    }
+
+    @Test
+    fun theTryStaysUnderItsCapWhenItIsAsked() {
+        // It grows the file by what MuxCore leaves when it asks (PROBE_MARGIN_BYTES of what it
+        // counts), the fragment held in memory, and the index's share MuxCore counts for each
+        // sample, which the file doesn't hold yet. The cap allows that share for every sample, so
+        // the rest must fit what it allows for none: or every try would be refused, unseen.
+        assertTrue(MuxCore.PROBE_MARGIN_BYTES + Mp4Writer.MAX_FRAGMENT_BYTES <= Mp4Writer.maxProbeGrowth(samples = 0))
+        assertEquals(1_000_000L * MuxCore.INDEX_BYTES_PER_SAMPLE, Mp4Writer.maxProbeGrowth(1_000_000) - Mp4Writer.maxProbeGrowth(0))
     }
 
     @Test
     fun aTakeCutOffDuringTheCardsTryIsStillCutOff() {
         // The app dies with the file grown as far as a try may grow it: zeros past the take.
         val file = tmp.newFile("cut-mid-try.mp4")
-        write(file, seconds = 3, finish = false).release()
-        RandomAccessFile(file, "rw").use { it.setLength(it.length() + Mp4Writer.MAX_PROBE_GROWTH_BYTES) }
+        val w = write(file, seconds = 3, finish = false)
+        val samples = w.samplesWritten
+        w.release()
+        RandomAccessFile(file, "rw").use { it.setLength(it.length() + Mp4Writer.maxProbeGrowth(samples)) }
         assertEquals(FileState.CUT_OFF, Mp4Finish.inspect(file))
         assertEquals(FileState.CUT_OFF, Mp4Finish.finish(file))
         assertEquals(FileState.FINISHED, Mp4Finish.inspect(file))

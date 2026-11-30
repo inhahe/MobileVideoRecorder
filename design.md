@@ -158,11 +158,14 @@ rate the AAC encoder claims but doesn't do. The WAV, when kept, has the capture 
   (`MainActivity.cardAnswerFor`). Then the first file is asked, 80 MB before the limit, whether it
   can grow past it (`Mp4Part.startFat32Probe`, in order with the writes: the file made a byte
   longer than FAT32 holds for a moment and put back, its length read back to be sure, which
-  grows it by those 80 MB or so, on exFAT taking the clusters and, on older drivers, writing
-  zeros). Not if that would grow it by more than 192 MB (`Mp4Writer.MAX_PROBE_GROWTH_BYTES`:
-  a take cut off during the try must still look cut off, below `Mp4Finish.MAX_CUT_BYTES`), nor
-  with too little free space: then no answer comes, and nothing is learnt of the card. What a
-  try finds, whichever of the take's files makes it, is kept for the card's later takes. exFAT,
+  grows it by those 80 MB or so, with the fragment held in memory and the index's share counted
+  for each sample, on exFAT taking the clusters and, on older drivers, writing zeros). Not if
+  that would grow it by more than a take cut off with that many samples can leave
+  (`Mp4Writer.maxProbeGrowth`, under `Mp4Finish.cutAllowance`, 256 MB and 32 bytes a sample:
+  one cut off during the try must still look cut off), nor with too little free space: then no
+  answer comes, the log says why, and nothing is learnt of the card. The answer goes straight
+  to the take's `CardAnswer`, from the thread that writes the file. What a try finds, whichever
+  of the take's files makes it, is kept for the card's later takes. exFAT,
   which most cards over 32 GB are, keeps the take one file; a yes that comes late calls off a
   split pending, or stops the files after the split from splitting. Otherwise (FAT32, or no
   answer) within 64 MB of the limit (room for the index and for the picture until the next

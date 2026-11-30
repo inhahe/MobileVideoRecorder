@@ -20,13 +20,18 @@ import java.nio.ByteOrder
  *
  * @param riffLimit the largest size RIFF's 32-bit fields can say, past which the file is RF64:
  *   [RIFF_LIMIT], or less in the tests, which can't write 4 GiB.
+ * @param fat32Limit what FAT32 holds in a file, which [canGrowPastFat32] tries to grow past:
+ *   [CardFiles.FAT32_MAX_FILE], less in the tests.
  * @param usableSpace the free space where the file is, which [canGrowPastFat32] wants enough of.
+ * @param openFile opens the file for writing: as it is, or one that fails as asked in the tests.
  */
 class WavPcmEncoder internal constructor(
     private val spec: AudioFormatSpec,
     private val outputFile: File,
     private val riffLimit: Long,
-    private val usableSpace: () -> Long = { (outputFile.absoluteFile.parentFile ?: outputFile).usableSpace },
+    private val fat32Limit: Long = CardFiles.FAT32_MAX_FILE,
+    private val usableSpace: () -> Long = { CardFiles.freeSpaceBeside(outputFile) },
+    private val openFile: (File) -> RandomAccessFile = { RandomAccessFile(it, "rw") },
 ) : WavPart {
 
     constructor(spec: AudioFormatSpec, outputFile: File) : this(spec, outputFile, RIFF_LIMIT)
@@ -54,7 +59,7 @@ class WavPcmEncoder internal constructor(
      * [abort] takes it away (the caller's job).
      */
     fun start() {
-        val f = RandomAccessFile(outputFile, "rw")
+        val f = openFile(outputFile)
         raf = f
         f.setLength(0)
         f.write(header(dataBytes = null))
@@ -65,17 +70,12 @@ class WavPcmEncoder internal constructor(
      * making it that long and a byte more for a moment, then as it was ([CardFiles.canGrowPast]):
      * what the card's mount didn't say. Asked of a part about to reach that size, so it grows by a
      * few bytes at most. Null if that can't be told: the file isn't open, the card is too full
-     * for the try ([TRY_FREE_MARGIN_BYTES]), or the try fails other than as FAT32 refuses.
+     * for the try ([TRY_FREE_MARGIN_BYTES]), or the try fails other than as FAT32 refuses. The file
+     * is left as it was: its length, and where the next write goes.
      */
-    override fun canGrowPastFat32(): Boolean? = canGrowPast(CardFiles.FAT32_MAX_FILE)
-
-    /**
-     * [canGrowPastFat32] for a [limit] of the tests' choosing (they can't make a file of 4 GiB),
-     * leaving the file as it was: its length, and where the next write goes.
-     */
-    internal fun canGrowPast(limit: Long): Boolean? {
+    override fun canGrowPastFat32(): Boolean? {
         val f = raf ?: return null
-        return CardFiles.canGrowPast(f, limit) { growth -> usableSpace() >= growth + TRY_FREE_MARGIN_BYTES }
+        return CardFiles.canGrowPast(f, fat32Limit) { growth -> usableSpace() >= growth + TRY_FREE_MARGIN_BYTES }
     }
 
     override fun write(data: ByteArray, offset: Int, length: Int) {
@@ -117,9 +117,13 @@ class WavPcmEncoder internal constructor(
             // What was written, and no more than reached the file: bytes past it (a try of the
             // card that couldn't put the file back) aren't sound.
             val dataBytes = minOf(f.length() - HEADER_BYTES, written)
-            if (f.length() > HEADER_BYTES + dataBytes) f.setLength(HEADER_BYTES + dataBytes)
             f.seek(0)
             f.write(header(dataBytes))
+            // Then those bytes go if they can: the header says where the sound ends either way.
+            try {
+                if (f.length() > HEADER_BYTES + dataBytes) f.setLength(HEADER_BYTES + dataBytes)
+            } catch (_: java.io.IOException) {
+            }
         } finally {
             f.close()
             raf = null

@@ -736,9 +736,12 @@ class MainActivity : AppCompatActivity() {
     private fun cardAnswerFor(dir: File): CardAnswer? {
         if (!SaveFolders.onRemovableStorage(dir)) return null
         val path = try { dir.canonicalPath } catch (_: java.io.IOException) { dir.absolutePath }
-        val card = CardFiles.answerFor(path, dir.totalSpace, CardFiles.readMountInfo(), settings::cardBigFiles) { key, big ->
-            android.util.Log.i(LOG_TAG, "Card $key: a try found that it ${if (big) "holds" else "can't hold"} files of 4 GiB")
-            settings.rememberCard(key, big)
+        val card = CardFiles.answerFor(
+            path, dir.totalSpace, CardFiles.readMountInfo(), settings::cardBigFiles,
+            noAnswer = { why -> android.util.Log.i(LOG_TAG, "Card at $path: a try couldn't tell ($why); the take splits as on FAT32") },
+        ) { key, big ->
+            android.util.Log.i(LOG_TAG, "Card at $path: a try found that it ${if (big) "holds" else "can't hold"} files of 4 GiB")
+            if (key != null) settings.rememberCard(key, big)
         }
         // Phone check 9 reads this: whether the app's own mount table names the card.
         android.util.Log.i(LOG_TAG, "Take on the card at $path: big files ${card.bigFiles ?: "not known"}; ${card.from}")

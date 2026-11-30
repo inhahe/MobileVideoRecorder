@@ -84,7 +84,9 @@ class WavTrack(
                     // Known, or tried now (the take's MP4 may have learnt it hours ago); a
                     // try that can't tell splits, as on FAT32, and is made again at the next.
                     val onCard = checkNotNull(card) // a part has a limit only on a card
-                    val big = onCard.bigFiles ?: part.canGrowPastFat32()?.also { onCard.learnt(it) }
+                    val big = onCard.bigFiles ?: part.canGrowPastFat32().also {
+                        if (it != null) onCard.learnt(it) else onCard.couldNotTell("a full WAV part's try: the card too full for it, or failing")
+                    }
                     if (big == true) {
                         // Not FAT32 after all: one file, RF64 past 4 GiB.
                         partFrames = Long.MAX_VALUE
