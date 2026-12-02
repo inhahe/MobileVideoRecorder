@@ -197,7 +197,7 @@ class WavPcmEncoder internal constructor(
                 putInt(DS64_BYTES)
                 if (rf64) {
                     putLong(riffSize!!)
-                    putLong(dataBytes!!)
+                    putLong(dataBytes)
                     putLong(dataBytes / blockAlign) // sample frames
                     putInt(0) // no table of other chunks' sizes
                 } else {
