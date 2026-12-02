@@ -202,7 +202,7 @@ class AudioCapture(
         reader.release()
         aac?.release()
         aac = null
-        wav?.release() // finished already, unless the take failed to start
+        wav?.release() // finished already, unless the stop went wrong before it
         wav = null
         aligner = null
     }

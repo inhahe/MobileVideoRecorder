@@ -25,10 +25,19 @@ class CardLabelsTest {
     @Test
     fun onlyWhatATakeFoundIsOfferedToBeForgotten() {
         assertEquals("1234-ABCD/1000", CardLabels.forgettable(known(CardKnown.Source.MEMORY, true)))
-        assertEquals("1234-ABCD/1000", CardLabels.forgettable(known(CardKnown.Source.REFUSED, false)))
+        assertEquals("1234-ABCD/1000", CardLabels.forgettable(known(CardKnown.Source.MEMORY, false)))
         // What the mount says isn't the app's to forget, and nothing is kept for a card not known.
         assertNull(CardLabels.forgettable(known(CardKnown.Source.MOUNT, true)))
         assertNull(CardLabels.forgettable(known(CardKnown.Source.NONE, null)))
         assertNull(CardLabels.forgettable(null))
+        assertEquals(R.string.card_nothing_to_forget, CardLabels.whyNotForgettable(known(CardKnown.Source.MOUNT, true)))
+    }
+
+    @Test
+    fun aRefusalTheMountSaysOtherwiseOfIsntOfferedToBeForgotten() {
+        // Forgotten, the next take would believe the mount's yes, not try the card, and end at 4 GB.
+        val refused = known(CardKnown.Source.REFUSED, false)
+        assertNull(CardLabels.forgettable(refused))
+        assertEquals(R.string.card_refusal_kept, CardLabels.whyNotForgettable(refused))
     }
 }

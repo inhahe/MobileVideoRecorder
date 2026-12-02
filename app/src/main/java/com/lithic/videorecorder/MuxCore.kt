@@ -186,7 +186,7 @@ class MuxCore<F>(
         val card = card ?: return
         if (card.bigFiles == null && !probed && c.bytes >= partLimitBytes - PROBE_MARGIN_BYTES) {
             probed = true
-            c.file.startFat32Probe(card::learnt, card::couldNotTell)
+            c.file.startFat32Probe(card::found, card::couldNotTell)
         }
         if (c.bytes >= partLimitBytes - PART_MARGIN_BYTES) splitPending = true
     }

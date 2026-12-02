@@ -334,9 +334,36 @@ class MuxCoreTest {
         val card = CardAnswer(null)
         val core = takeOnACard(card)
         core.writeVideo(data(), 33_333, keyFrame = false)
-        card.learnt(true) // the WAV's part was full first, and tried the card
+        card.found(true) // the WAV's part was full first, and tried the card
         repeat(10) { core.writeVideo(data(), 33_333L * (it + 2), keyFrame = true) }
         assertEquals(1, parts.size)
+    }
+
+    @Test
+    fun theFilesNoTakesBackAYesTheWavFoundMeanwhile() {
+        // Asked while nothing was known; the WAV's try said yes before this file's try had run.
+        val remembered = ArrayList<Boolean>()
+        val card = CardAnswer(null) { remembered.add(it) }
+        val core = takeOnACard(card)
+        core.writeVideo(data(), 33_333, keyFrame = false) // the split falls due
+        assertEquals(1, parts[0].probes)
+        card.found(true)
+        parts[0].grows = false
+        core.writeVideo(data(), 66_666, keyFrame = true)
+        assertEquals("it splits, as on FAT32", 2, parts.size)
+        assertEquals(listOf(true, false), remembered)
+    }
+
+    @Test
+    fun aYesTakenBackMidTakeSplitsTheFileAtTheLimit() {
+        // Its mount said exFAT, but the WAV, its part full first, was refused past FAT32's size.
+        val card = CardAnswer(true)
+        val core = takeOnACard(card)
+        card.found(false)
+        core.writeVideo(data(), 33_333, keyFrame = false) // now full
+        core.writeVideo(data(), 66_666, keyFrame = true)
+        assertEquals(2, parts.size)
+        assertEquals("not asked: the card has said", 0, parts[0].probes)
     }
 
     @Test
@@ -373,7 +400,7 @@ class MuxCoreTest {
     @Test
     fun whyATryCouldntTellReachesTheCard() {
         val whys = ArrayList<String>()
-        val core = takeOnACard(CardAnswer(null, noAnswer = { whys.add(it) }))
+        val core = takeOnACard(CardAnswer(null, noAnswer = { why, _ -> whys.add(why) }))
         core.writeVideo(data(), 33_333, keyFrame = false) // the card asked
         parts[0].cantTell("too little free space")
         core.writeVideo(data(), 66_666, keyFrame = true)

@@ -110,11 +110,11 @@ object CardFiles {
      * What a take starts out [known]ing of its card ([knownOf]), shared by its files. What the take
      * then finds is handed to [learnt] with the card's [CardKnown.key], to keep under it; null if
      * it has none, when the card finds out afresh each take. A try that can't tell tells
-     * [noAnswer] why.
+     * [noAnswer] why, and whether a yes believed stands (else the file that tried splits).
      */
     fun answerFor(
         known: CardKnown,
-        noAnswer: (why: String) -> Unit = {},
+        noAnswer: (why: String, yesStands: Boolean) -> Unit = { _, _ -> },
         learnt: (key: String?, bigFiles: Boolean) -> Unit,
     ): CardAnswer = CardAnswer(known.bigFiles, known.log, noAnswer) { learnt(known.key, it) }
 
@@ -238,37 +238,34 @@ class CardKnown(
  * What a take's files know of whether their card holds files of 4 GiB or more ([CardFiles]),
  * shared by all of them (the video recorder's MP4 and WAV): [bigFiles] from the start if the
  * card's answer was remembered or its mount says, else null until a file about to reach 4 GiB
- * has been tried, when [learnt] is told (and [remember] keeps it, for the card's later takes); a
- * try that can't tell says why ([couldNotTell], to [noAnswer]). A yes a file's refusal belies is
- * taken back ([refutedBy]). [from] says how the take started out knowing what it did, for the
- * log. Thread-safe: the threads that write the take's files may each ask and tell.
+ * has been tried ([found], which [remember] keeps for the card's later takes); a try that can't
+ * tell says why ([couldNotTell], to [noAnswer], with whether a yes believed stands). A yes that a
+ * try or a file's refusal belies is taken back ([found], [refutedBy]). [from] says how the take
+ * started out knowing what it did, for the log. Thread-safe: the threads that write the take's
+ * files may each ask and tell.
  */
 class CardAnswer(
     initial: Boolean?,
     val from: String = "",
-    private val noAnswer: (why: String) -> Unit = {},
+    private val noAnswer: (why: String, yesStands: Boolean) -> Unit = { _, _ -> },
     private val remember: (Boolean) -> Unit = {},
 ) {
     @Volatile
     var bigFiles: Boolean? = initial
         private set
 
-    /** The card turned out to hold big files ([big]) or not: kept, once. From any thread. */
-    @Synchronized
-    fun learnt(big: Boolean) {
-        if (bigFiles != null) return
-        bigFiles = big
-        keep(big)
-    }
-
     /**
-     * What a try of the card found ([big]): learnt, if nothing was known; and a no takes back a yes
-     * believed (from the mount or a memory), the try being the card's own word.
+     * What a try of the card found ([big]), whichever of the take's files made it: learnt and
+     * kept, if nothing was known; and a no takes back a yes (the mount's, a memory's, or the other
+     * file's try), the refusal being the card's own word. A no stands. From any thread.
      */
     @Synchronized
     fun found(big: Boolean) {
         when (bigFiles) {
-            null -> learnt(big)
+            null -> {
+                bigFiles = big
+                keep(big)
+            }
             true -> if (!big) takeBack()
             false -> {}
         }
@@ -301,10 +298,13 @@ class CardAnswer(
         }
     }
 
-    /** A try of the card couldn't tell, for the reason [why]: told to the log, nothing learnt. */
+    /**
+     * A try of the card couldn't tell, for the reason [why]: nothing learnt. Told to the log with
+     * what follows: a yes believed stands, else the file that tried splits as on FAT32.
+     */
     fun couldNotTell(why: String) {
         try {
-            noAnswer(why)
+            noAnswer(why, bigFiles == true)
         } catch (_: Exception) {
         }
     }

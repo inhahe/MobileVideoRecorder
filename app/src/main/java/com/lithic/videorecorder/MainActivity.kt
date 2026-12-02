@@ -738,7 +738,10 @@ class MainActivity : AppCompatActivity() {
         val card = known.id ?: dir.path
         val answer = CardFiles.answerFor(
             known,
-            noAnswer = { why -> android.util.Log.i(LOG_TAG, "Card $card: a try couldn't tell ($why); the take splits as on FAT32") },
+            noAnswer = { why, yesStands ->
+                val then = if (yesStands) "the yes believed stands" else "the file splits as on FAT32"
+                android.util.Log.i(LOG_TAG, "Card $card: a try couldn't tell ($why); $then")
+            },
         ) { key, big ->
             android.util.Log.i(LOG_TAG, "Card $card: found that it ${if (big) "holds" else "can't hold"} files of 4 GiB")
             if (key != null) settings.rememberCard(key, big)

@@ -81,9 +81,17 @@ class WavTrack(
     var error: Throwable? = null
         private set
 
-    /** Opens the first part; throws if it can't be made, which fails the take's start. */
+    /**
+     * Opens the first part; throws if it can't be made, which fails the take's start, and then
+     * the writing has ended: the track holds nothing to let go of.
+     */
     fun start() {
-        current = open(0)
+        try {
+            current = open(0)
+        } catch (t: Throwable) {
+            release()
+            throw t
+        }
         parts = 1
     }
 
@@ -190,8 +198,8 @@ class WavTrack(
     }
 
     /**
-     * Lets go of the WAV unfinished (a take that failed to start): the writing ends, and the part
-     * being written goes.
+     * Lets go of the WAV unfinished (its [start] failed, or the take ended without [finish]): the
+     * writing ends, and the part being written goes. After [finish], it does nothing.
      */
     fun release() {
         disk.finish()

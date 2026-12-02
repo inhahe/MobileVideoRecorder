@@ -53,6 +53,20 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun refresh() = refreshers.forEach { it() }
 
+    /**
+     * What is known of the save folder's card, for its row ([SaveFolders.cardKnown], which reads
+     * the card and the mount table): worked out once for a folder, not at every refresh, and
+     * again once a finding is forgotten ([card] set to null).
+     */
+    private fun cardKnown(): CardKnown? {
+        val dir = settings.saveDirectoryFile()
+        card?.let { (of, known) -> if (of == dir) return known }
+        return SaveFolders.cardKnown(dir, settings).also { card = dir to it }
+    }
+
+    /** The folder [cardKnown] last worked out, and what it found. */
+    private var card: Pair<java.io.File, CardKnown?>? = null
+
     /** The picture the settings come to on this phone: its camera, and the size, rate and bitrate snapped to it. */
     private fun picture(): PictureFormat? = PictureFormat.resolve(this, settings)
 
@@ -138,8 +152,11 @@ class SettingsActivity : AppCompatActivity() {
         row(R.string.setting_folder, { settings.saveDirectoryFile().absolutePath }) {
             DirectoryPickerDialog.new(settings.saveDirectoryFile().absolutePath).show(supportFragmentManager, "dir_picker")
         }
-        row(R.string.setting_card, { CardLabels.of(this, SaveFolders.cardKnown(settings.saveDirectoryFile(), settings)) }) {
-            CardLabels.offerToForget(this, SaveFolders.cardKnown(settings.saveDirectoryFile(), settings), settings::forgetCard) { refresh() }
+        row(R.string.setting_card, { CardLabels.of(this, cardKnown()) }) {
+            CardLabels.offerToForget(this, cardKnown(), settings::forgetCard) {
+                card = null
+                refresh()
+            }
         }
         row(R.string.setting_reuse_name, { getString(if (settings.reuseLastFilename) R.string.on else R.string.off) }) {
             settings.reuseLastFilename = !settings.reuseLastFilename

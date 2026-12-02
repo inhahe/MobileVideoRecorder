@@ -25,8 +25,7 @@ object SaveFolders {
     fun cardKnown(dir: File, settings: Settings): CardKnown? {
         if (!onRemovableStorage(dir)) return null
         val there = generateSequence(dir.absoluteFile) { it.parentFile }.firstOrNull { it.exists() } ?: dir
-        val path = try { there.canonicalPath } catch (_: IOException) { there.absolutePath }
-        return CardFiles.knownOf(path, there.totalSpace, CardFiles.readMountInfo(), settings::cardBigFiles)
+        return CardFiles.knownOf(real(there).path, there.totalSpace, CardFiles.readMountInfo(), settings::cardBigFiles)
     }
 
     /**

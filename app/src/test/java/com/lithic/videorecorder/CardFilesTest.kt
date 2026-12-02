@@ -278,13 +278,13 @@ class CardFilesTest {
         val got = answerFor("/storage/1234-ABCD/Movies", mountInfo = null, remembered = null)
         assertNull(got.bigFiles)
         assertTrue(got.from, got.from.endsWith("to be tried"))
-        got.learnt(true)
+        got.found(true)
         assertEquals(listOf("1234-ABCD/$size=true"), kept)
     }
 
     @Test
     fun theNextTakeOnTheCardKnowsWhatTheLastFound() {
-        answerFor("/storage/1234-ABCD/Movies", mountInfo = null, remembered = null).learnt(true)
+        answerFor("/storage/1234-ABCD/Movies", mountInfo = null, remembered = null).found(true)
         assertEquals(true, answerFor("/storage/1234-ABCD/DCIM", mountInfo = null, remembered = null).bigFiles)
     }
 
@@ -292,7 +292,7 @@ class CardFilesTest {
     fun anotherCardWithTheSameSerialIsNotTakenForIt() {
         // A formatter that writes the same serial on every card: a FAT32 card of 32 GB must not
         // inherit the exFAT card's yes, or its take would run into 4 GiB and fail.
-        answerFor("/storage/1234-ABCD/Movies", mountInfo = null, remembered = null).learnt(true)
+        answerFor("/storage/1234-ABCD/Movies", mountInfo = null, remembered = null).found(true)
         assertNull(answerFor("/storage/1234-ABCD/Movies", mountInfo = null, remembered = null, totalBytes = 31_902_400_512L).bigFiles)
     }
 
@@ -301,7 +301,7 @@ class CardFilesTest {
         // Every such card in the slot has that name: the next one there finds out afresh.
         val got = answerFor("/storage/public:179,65/Movies", mountInfo = null, remembered = null)
         assertTrue(got.from, got.from.contains("isn't a serial"))
-        got.learnt(true)
+        got.found(true)
         assertEquals("told, for the log, with nothing to keep it under", listOf("null=true"), kept)
         assertNull(answerFor("/storage/public:179,65/Movies", mountInfo = null, remembered = null).bigFiles)
     }
@@ -317,7 +317,7 @@ class CardFilesTest {
     fun aCardWithoutAnIdIsFoundOutAfreshEachTake() {
         val got = answerFor("/mnt/media_rw/1234-ABCD/Movies", card("vfat"), remembered = true)
         assertNull(got.bigFiles)
-        got.learnt(false)
+        got.found(false)
         assertEquals(listOf("null=false"), kept)
     }
 
@@ -363,14 +363,16 @@ class CardFilesTest {
     }
 
     @Test
-    fun aCardsAnswerIsLearntOnceAndRemembered() {
+    fun aCardsAnswerIsKeptOnceAndTheOtherFilesNoOutranksIt() {
         val remembered = ArrayList<Boolean>()
         val card = CardAnswer(null) { remembered.add(it) }
         assertNull(card.bigFiles)
-        card.learnt(true)
-        card.learnt(false) // the take's other file, later: the first answer stands
-        assertEquals(true, card.bigFiles)
+        card.found(true)
+        card.found(true) // the take's other file, later: nothing new to keep
         assertEquals(listOf(true), remembered)
+        card.found(false) // its refusal is the card's own word, whichever file was first
+        assertEquals(false, card.bigFiles)
+        assertEquals(listOf(true, false), remembered)
     }
 
     private val efbig = IOException("write failed: EFBIG (File too large)")
@@ -400,7 +402,7 @@ class CardFilesTest {
     fun aCardsAnswerKnownAtTheStartIsNotRememberedAgain() {
         val remembered = ArrayList<Boolean>()
         val card = CardAnswer(false) { remembered.add(it) }
-        card.learnt(true)
+        card.found(true)
         assertEquals(false, card.bigFiles)
         assertTrue(remembered.isEmpty())
     }

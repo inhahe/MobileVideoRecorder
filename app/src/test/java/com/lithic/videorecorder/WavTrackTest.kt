@@ -178,7 +178,7 @@ class WavTrackTest {
         val wav = track(partBytes = 10L * FRAME, grows = true, card = card)
         wav.start()
         wav.write(frames(5), 0, 5 * FRAME)
-        card.learnt(true)
+        card.found(true)
         wav.write(frames(20, from = 5), 0, 20 * FRAME)
         wav.finish(-1)
         assertEquals(1, wav.parts)
@@ -202,11 +202,23 @@ class WavTrackTest {
 
     @Test
     fun aBelievedYesStandsWhenTheTryCantTell() {
-        val wav = track(partBytes = 10L * FRAME, grows = null, card = CardAnswer(true))
+        val told = ArrayList<Boolean>()
+        val wav = track(partBytes = 10L * FRAME, grows = null, card = CardAnswer(true, noAnswer = { _, yesStands -> told.add(yesStands) }))
         wav.start()
         wav.write(frames(25), 0, 25 * FRAME)
         wav.finish(-1)
         assertEquals(1, wav.parts)
+        assertEquals("the log says so, not that it splits", listOf(true), told)
+    }
+
+    @Test
+    fun aWavWhoseFirstPartCantBeMadeLeavesNoWritingBehind() {
+        fun writers() = Thread.getAllStackTraces().keys.count { it.name == "wav-writer" && it.isAlive }
+        val before = writers()
+        val refused = IOException("Recordings can't be made")
+        val wav = WavTrack(open = { throw refused }, frameBytes = FRAME, maxQueuedBytes = QUEUE, card = null)
+        assertEquals(refused, runCatching { wav.start() }.exceptionOrNull())
+        assertEquals("its thread has ended", before, writers())
     }
 
     @Test
@@ -221,8 +233,8 @@ class WavTrackTest {
 
     @Test
     fun aTryThatCantTellSplitsAndIsMadeAgainAtTheNextPart() {
-        val whys = ArrayList<String>()
-        val card = CardAnswer(null, noAnswer = { whys.add(it) })
+        val told = ArrayList<Boolean>()
+        val card = CardAnswer(null, noAnswer = { _, yesStands -> told.add(yesStands) })
         val wav = track(partBytes = 10L * FRAME, grows = null, card = card)
         wav.start()
         wav.write(frames(25), 0, 25 * FRAME)
@@ -230,7 +242,7 @@ class WavTrackTest {
         assertEquals(3, wav.parts)
         assertEquals(listOf(1, 1, 0), parts.map { it.asked })
         assertNull("nothing learnt of the card", card.bigFiles)
-        assertEquals("the log told each time", 2, whys.size)
+        assertEquals("the log told each time that it splits", listOf(false, false), told)
     }
 
     private fun frames(n: Int, from: Int = 0) = ByteArray(n * FRAME) { ((from * FRAME + it) % 251).toByte() }

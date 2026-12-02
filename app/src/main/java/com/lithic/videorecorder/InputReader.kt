@@ -92,7 +92,7 @@ class InputReader(
             throw IllegalStateException("Sample rate ${spec.sampleRate} not supported for capture")
         }
         // A second of buffer at least: the input must outlast a stall of the thread that reads it
-        // (in a take it also encodes and writes the WAV), or the sound it loses comes out as a gap.
+        // (in a take it also feeds the AAC encoder), or the sound it loses comes out as a gap.
         bufferBytes = maxOf(minBuffer * 2, spec.sampleRate * spec.frameBytes)
         val ar = AudioRecord(audioSource, spec.sampleRate, channelMask, AndroidAudioFormat.ENCODING_PCM_16BIT, bufferBytes)
         if (ar.state != AudioRecord.STATE_INITIALIZED) {
