@@ -110,6 +110,36 @@ class WavTrackTest {
         assertEquals(frames(15).toList(), parts[0].bytes.toByteArray().toList())
     }
 
+    @Test(timeout = 20_000)
+    fun soundTheCardFallsBehindWithIsLetGoForSilenceNotWaitedOn() {
+        // Waiting would hold up the capture thread, and with it the video's own sound.
+        val stall = java.util.concurrent.CountDownLatch(1)
+        val wav = WavTrack(open = { FakePart(stall = stall).also { parts.add(it) } }, frameBytes = FRAME, maxQueuedBytes = 7L * FRAME, card = null)
+        wav.start()
+        wav.write(frames(5), 0, 5 * FRAME) // taken: the card stalls on it
+        wav.write(frames(5, from = 5), 0, 5 * FRAME) // the queue too full for it: let go
+        wav.write(frames(2, from = 10), 0, 2 * FRAME) // room for this: after the silence owed
+        stall.countDown()
+        wav.finish(-1)
+        assertNull(wav.error)
+        assertEquals((frames(5) + ByteArray(5 * FRAME) + frames(2, from = 10)).toList(), parts[0].bytes.toByteArray().toList())
+        assertEquals(5L, wav.silencedFrames)
+        assertEquals("in step with the video", 12L, wav.frames)
+    }
+
+    @Test(timeout = 20_000)
+    fun soundLetGoAtTheEndIsSilenceToTheEnd() {
+        val stall = java.util.concurrent.CountDownLatch(1)
+        val wav = WavTrack(open = { FakePart(stall = stall).also { parts.add(it) } }, frameBytes = FRAME, maxQueuedBytes = 5L * FRAME, card = null)
+        wav.start()
+        wav.write(frames(5), 0, 5 * FRAME)
+        wav.write(frames(3, from = 5), 0, 3 * FRAME) // let go: the take ends before the card catches up
+        stall.countDown()
+        wav.finish(-1)
+        assertEquals((frames(5) + ByteArray(3 * FRAME)).toList(), parts[0].bytes.toByteArray().toList())
+        assertEquals(3L, wav.silencedFrames)
+    }
+
     @Test
     fun aCardWronglyBelievedToHoldBigFilesGoesBackToParts() {
         // Believed (a memory gone wrong, say), and the try passing, but its part is refused past

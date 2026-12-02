@@ -69,14 +69,15 @@ class WavPcmEncoder internal constructor(
      * Whether this file can grow past what FAT32 holds ([CardFiles.FAT32_MAX_FILE]), tried by
      * making it that long and a byte more for a moment, then as it was ([CardFiles.canGrowPast]):
      * what the card's mount didn't say. Asked of a part about to reach that size, so it grows by a
-     * few bytes at most. Null if that can't be told: the file isn't open, the card is too full
-     * for the try ([TRY_FREE_MARGIN_BYTES]), or the try fails other than as FAT32 refuses. The file
-     * is left as it was: its length, and where the next write goes.
+     * frame at most. Null if that can't be told: the file isn't open, the card is too full for
+     * the try ([TRY_FREE_MARGIN_BYTES]), or the try fails other than as FAT32 refuses. Where the
+     * next write goes is left as it was, and so is the length, unless it can't be put back.
      */
     override fun canGrowPastFat32(): Boolean? {
         val f = raf ?: return null
-        // Asked at a part's end, a WAV grows by less than a frame: left grown, the next write
-        // covers it after a yes, and finish() keeps the header to what was written after a no.
+        // A frame at most, left grown if it can't be put back: the next write covers it after a
+        // yes, finish() keeps the header to what was written after a no, and a take cut off
+        // between the two keeps it as a frame of silence.
         return CardFiles.canGrowPast(f, fat32Limit, stuck = {}) { growth -> usableSpace() >= growth + TRY_FREE_MARGIN_BYTES }
     }
 

@@ -1,6 +1,7 @@
 package com.lithic.videorecorder
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -20,6 +21,19 @@ class WriteQueueTest {
         val start = System.nanoTime()
         block()
         return (System.nanoTime() - start) / 1_000_000L
+    }
+
+    @Test(timeout = TIMEOUT_MS)
+    fun anOfferToAFullQueueIsTurnedDownAtOnce() {
+        val q = WriteQueue("test", maxQueuedBytes = 50)
+        val stall = CountDownLatch(1)
+        val written = Collections.synchronizedList(ArrayList<Int>())
+        assertTrue("an empty queue takes even a job past its bound", q.offer(100) { stall.await(); written.add(1) })
+        assertFalse(q.offer(1) { written.add(2) })
+        stall.countDown()
+        q.finish()
+        q.await()
+        assertEquals(listOf(1), written)
     }
 
     @Test(timeout = TIMEOUT_MS)

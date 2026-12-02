@@ -2,14 +2,19 @@
 
 Open bugs, limits and debt, each with where it lives and what fixing it would take.
 
-- **A review still owed (2026-11-30).** The card redesign (`d62b654..4fac7e9`) was reviewed by
-  Opus at max and Fable at xhigh, but the fixes that followed grew into changes of their own:
-  the try's answer by callback, Mp4Finish's cut allowance growing with the take, the WAV on a
-  thread of its own, a refuted yes, a believed yes tried at the WAV's part end
-  (`4fac7e9..a48e6b1`), and the Settings › SD card row after them (`efef4e0`). Those had only
-  their tests and mutation runs: the account's weekly limit stood at 99%. Once it resets
-  (Dec 2), run `/code-review max commits 4fac7e9..efef4e0` with Opus, then Fable at xhigh, and
-  fix what they find.
+- **The MP4 believes a card's yes without trying it.** When the card's mount says exFAT, or an
+  earlier take's try found it holds big files, the MP4 doesn't try the card as it nears 4 GiB
+  (`MuxCore.nearLimit` asks only a card not known). The WAV does try a believed yes, at its first
+  part's end, but that comes hours later. So on a card whose storage layer refuses a file of
+  4 GiB all the same, the first long take ends when its MP4 reaches 4 GB; the refusal is then
+  remembered (`CardKnown.Source.REFUSED`), so the card's later takes split. Whether any phone
+  really does this is unknown: phone check 9 is the first chance to see. The fix would be for the
+  MP4 to try a believed yes too, once a take, holding a split due until the answer comes, as it
+  does for a card not known. The cost: every long take on an exFAT card grows its file by up to
+  ~180 MB for a moment (writing zeros, on older drivers), and splits if the answer is late. This
+  needs a decision, and is best decided after the phone check. (Both reviews of
+  `4fac7e9..efef4e0` raised it; forgetting a refusal, which would have walked into it, is no
+  longer offered.)
 
 - **Not yet tested on a phone.** Built and unit-tested on the PC only (2026-11-29): the camera
   sessions, the encoders, the muxing and above all the sync need recordings on the phone (see

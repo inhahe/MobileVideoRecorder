@@ -34,9 +34,12 @@ interface WavPart {
  * The writing is done on a thread of its own ([WriteQueue]): the sound handed over is copied and
  * written after what came before, so that the card's stalls (a part finished and the next made,
  * the writeback of a close through Android's storage layer, a busy card) never hold up the
- * capture thread, whose input holds a second, unless [maxQueuedBytes] are waiting. And since the WAV is a copy of the sound, not the
- * video's own, a write that fails (the card removed, say) ends the WAV, keeping what it got, and
- * not the take: [error] says why.
+ * capture thread, whose input holds a second. Nor does a stall longer than [maxQueuedBytes]
+ * covers: the sound handed over meanwhile is let go, and once the card has caught up, as much
+ * silence goes in its place ([silencedFrames]), keeping the WAV in step with the video, whose
+ * own sound is whole. And since the WAV is a copy of the sound, not the video's own, a write
+ * that fails (the card removed, say) ends the WAV, keeping what it got, and not the take:
+ * [error] says why.
  *
  * @param open opens part number `n` of the WAV, from 0, making its file.
  * @param frameBytes the bytes of one frame (all channels).
@@ -44,8 +47,9 @@ interface WavPart {
  *   storage that isn't one, where the WAV is one file.
  * @param partBytes the most sound one part on [card] may hold, in bytes, until it is known to
  *   hold big files: [FAT32_PART_BYTES], less in the tests.
- * @param maxQueuedBytes how much sound may wait to be written before [write] waits: some seconds
- *   of it, past which the card isn't slow but gone, and memory would run out holding more.
+ * @param maxQueuedBytes how much sound may wait to be written, past which what [write] is handed
+ *   is let go, for silence later: some seconds of it, a stall longer than the card's usual, and
+ *   no more than memory can spare.
  */
 class WavTrack(
     private val open: (Int) -> WavPart,
@@ -82,6 +86,16 @@ class WavTrack(
         private set
 
     /**
+     * Frames of silence written in place of sound let go while the card fell behind ([write]).
+     * Read once [finish]ed.
+     */
+    var silencedFrames = 0L
+        private set
+
+    /** Frames let go since the last that were taken, owed as silence. On the thread that [write]s. */
+    private var behind = 0L
+
+    /**
      * Opens the first part; throws if it can't be made, which fails the take's start, and then
      * the writing has ended: the track holds nothing to let go of.
      */
@@ -97,17 +111,35 @@ class WavTrack(
 
     /**
      * Hands over [length] bytes of [data] from [offset] (whole frames), copied, to be written after
-     * what came before, going on in a new part when one is full. Never throws: what goes wrong
-     * ends the WAV ([error]).
+     * what came before, going on in a new part when one is full. Never waits: with [maxQueuedBytes]
+     * waiting already, the sound is let go, and made up with as much silence before the next
+     * that is taken. Never throws: what goes wrong ends the WAV ([error]).
      */
     fun write(data: ByteArray, offset: Int, length: Int) {
         if (error != null) return
         val sound = data.copyOfRange(offset, offset + length)
+        val owed = behind
         try {
-            disk.submit(length.toLong()) { writeNow(sound, 0, length) }
+            if (disk.offer(length.toLong()) { writeSilence(owed); writeNow(sound, 0, length) }) behind = 0
+            else behind += length / frameBytes
         } catch (t: Throwable) {
             if (error == null) error = t
         }
+    }
+
+    /** [count] frames of silence, on the writing's thread: what was let go, where it would have gone. */
+    private fun writeSilence(count: Long) {
+        if (count == 0L) return
+        val chunkFrames = minOf(count, SILENCE_CHUNK_BYTES / frameBytes)
+        val zeros = ByteArray((chunkFrames * frameBytes).toInt())
+        val before = frames
+        var left = count
+        while (left > 0 && current != null) {
+            val n = minOf(left, chunkFrames)
+            writeNow(zeros, 0, (n * frameBytes).toInt())
+            left -= n
+        }
+        silencedFrames += frames - before // what got written, should the WAV have ended meanwhile
     }
 
     /** [write], on the writing's thread. */
@@ -164,10 +196,16 @@ class WavTrack(
      * Ends the WAV [endFrames] frames from its start (negative: wherever it got to). A part
      * opened after that point is deleted; one ended before it isn't cut (a split comes once in
      * hours, so only in the last seconds of such a take). A WAV that got no sound at all is
-     * deleted. Waits for what was handed over to be written first. Throws if the last part can't
-     * be finished.
+     * deleted. Waits for what was handed over to be written first, and silence for what was let
+     * go at the end, the card still behind. Throws if the last part can't be finished.
      */
     fun finish(endFrames: Long) {
+        if (behind > 0 && error == null) {
+            val owed = behind
+            behind = 0
+            // What fails is the writing's, which await() throws.
+            runCatching { disk.submit(0L) { writeSilence(owed) } }
+        }
         disk.finish()
         try {
             disk.await()
@@ -226,5 +264,8 @@ class WavTrack(
 
         /** How many seconds of sound may wait to be written ([maxQueuedBytes]). */
         const val QUEUED_SECONDS = 15
+
+        /** The most silence written at once in place of sound let go: a buffer of zeros, reused. */
+        private const val SILENCE_CHUNK_BYTES = 64L shl 10
     }
 }

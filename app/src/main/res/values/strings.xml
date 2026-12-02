@@ -51,6 +51,7 @@
     <string name="saved_in_parts">Too long for one file here (4 GB at most), so it goes on in %1$s.</string>
     <string name="wav_in_parts">The WAV was too long for one file (4 GB at most), so it goes on in %1$s.</string>
     <string name="wav_failed">The WAV stopped early (%1$s); the video and its sound went on.</string>
+    <string name="wav_fell_behind">The card fell behind with the WAV: %1$s s of it is silence, where the video\'s own sound is whole.</string>
     <string name="wav_elsewhere">Its WAV is in %1$s: without "All files access", Android keeps sound files out of the video\'s folder.</string>
     <string name="storage_full">The storage was nearly full, so the recording was stopped there and saved.</string>
     <string name="storage_too_full">Too little free space to record (%1$s left).</string>

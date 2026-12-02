@@ -643,6 +643,9 @@ class MainActivity : AppCompatActivity() {
             lines.add(getString(R.string.wav_in_parts, report.wavFiles.drop(1).joinToString(", ") { it.name }))
         }
         report.wavError?.let { lines.add(getString(R.string.wav_failed, (it.message ?: it.toString()).trimEnd('.', ' '))) }
+        if (report.wavSilencedUs > 0) {
+            lines.add(getString(R.string.wav_fell_behind, String.format(Locale.getDefault(), "%.1f", maxOf(report.wavSilencedUs / 1e6, 0.1))))
+        }
         report.wavFiles.firstOrNull()?.parentFile?.takeIf { it != file.parentFile }?.let { wavDir ->
             val shown = try {
                 wavDir.toRelativeString(Environment.getExternalStorageDirectory())

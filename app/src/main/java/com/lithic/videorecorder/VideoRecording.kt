@@ -70,6 +70,8 @@ class VideoRecording(
         val wavFiles: List<File>,
         /** What ended the WAV before the take did (the take went on), if anything did. */
         val wavError: Throwable?,
+        /** How much of the WAV is silence where the card fell behind with it, in µs (the video's sound is whole). */
+        val wavSilencedUs: Long,
         val durationUs: Long,
         /** How the take's sound clipped (not counting what clipped while paused, which isn't in it). */
         val clips: ClipRecord,
@@ -210,6 +212,7 @@ class VideoRecording(
             files = if (kept) muxer.files else emptyList(),
             wavFiles = if (kept) audio.wavFiles.toList() else emptyList(),
             wavError = audio.wavError,
+            wavSilencedUs = audio.wavSilencedUs,
             durationUs = muxer.videoEndUs,
             clips = audio.takeClips,
             error = errors.firstOrNull(),

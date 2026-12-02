@@ -35,7 +35,9 @@ directly recorded it fine.
   Recordings/VideoRecordings instead, and the message after the video says so. Past 4 GB (six
   hours at 48 kHz stereo) the WAV is written as RF64, the long-file form of WAV that ffmpeg,
   Audacity and most editors read; on an SD card that can't hold a file that big (FAT32), it goes on in
-  `_part2.wav` instead. Should writing the WAV fail, the video goes on.
+  `_part2.wav` instead. Should writing the WAV fail, the video goes on; should the card fall
+  more than 15 seconds behind with it, the WAV gets silence there rather than hold up the video,
+  stays in step with it, and the message after the video says how much.
 - **Picture:** back or front camera (**Flip**), 4K, 1080p or 720p, at the frame rates the camera
   can hold exactly (24, 25, 30, 60), with the bitrate of your choice (default: about what the
   phone's own camera uses). The **lock** (Lock AE/AF; it turns yellow) holds exposure, white

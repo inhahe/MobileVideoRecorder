@@ -102,6 +102,10 @@ class AudioCapture(
     @Volatile var wavError: Throwable? = null
         private set
 
+    /** How much of the WAV is silence where the card fell behind ([WavTrack.silencedFrames]), in µs; read after [stop]. */
+    @Volatile var wavSilencedUs = 0L
+        private set
+
     private val frameBytes = spec.frameBytes
 
     /**
@@ -165,6 +169,7 @@ class AudioCapture(
                 wav?.let { w ->
                     w.finish(endFrames)
                     wavError = w.error
+                    wavSilencedUs = w.silencedFrames * 1_000_000L / spec.sampleRate
                 }
             } catch (t: Throwable) {
                 keep(t)

@@ -50,7 +50,8 @@ object StorageUtil {
     fun uniqueFile(dir: File, base: String, ext: String): File =
         File(dir, nextAvailableName(base, ext) { File(dir, it).exists() })
 
-    private fun firstExistingAncestor(dir: File): File? {
+    /** [dir], or its nearest folder above that exists: where a folder not made yet would be; null for none. */
+    internal fun firstExistingAncestor(dir: File): File? {
         var d: File? = dir
         while (d != null && !d.exists()) d = d.parentFile
         return d

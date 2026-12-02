@@ -6,7 +6,8 @@ import java.io.IOException
  * Jobs that write a file, run one after another, in the order given, on a thread of its own, so
  * that whoever hands them over doesn't wait for the disk. A caller waits only while
  * [maxQueuedBytes] are still to be written: when the disk can't keep up at all, holding more
- * would only run memory out. The first job to fail ends the writing (the rest are passed over,
+ * would only run memory out (or, [offer]ing, it doesn't wait, and the job isn't taken). The
+ * first job to fail ends the writing (the rest are passed over,
  * since what follows a hole is no use), and what went wrong is thrown to whoever asks next.
  *
  * @param name the thread's name.
@@ -37,8 +38,27 @@ internal class WriteQueue(name: String, private val maxQueuedBytes: Long) {
      */
     fun submit(bytes: Long, job: () -> Unit) = synchronized(lock) {
         check(!finished) { "written to after the end" }
-        while (failure == null && queuedBytes > 0 && queuedBytes + bytes > maxQueuedBytes) lock.wait()
+        while (failure == null && fullFor(bytes)) lock.wait()
         rethrowLocked()
+        addLocked(bytes, job)
+    }
+
+    /**
+     * [submit], but never waits: if the queue is full, [job] isn't taken, and false says so.
+     * Throws what failed, if a job has.
+     */
+    fun offer(bytes: Long, job: () -> Unit): Boolean = synchronized(lock) {
+        check(!finished) { "written to after the end" }
+        rethrowLocked()
+        if (fullFor(bytes)) return false
+        addLocked(bytes, job)
+        true
+    }
+
+    /** Whether [bytes] more must wait: unless nothing waits, when even a job past the bound is taken. */
+    private fun fullFor(bytes: Long) = queuedBytes > 0 && queuedBytes + bytes > maxQueuedBytes
+
+    private fun addLocked(bytes: Long, job: () -> Unit) {
         jobs.addLast(Job(bytes, job))
         queuedBytes += bytes
         lock.notifyAll()
