@@ -1,14 +1,14 @@
 # Video Recorder (Android)
 
-A video recorder whose sound is recorded the way [Voice Recorder](../mobile%20voice%20recorder) records
-it: from the input **you** choose (a USB microphone, say), at the **sample rate** you choose, with a
-mic gain, clip warnings and a live meter. It exists because the phone's own camera apps take the
-sound through Android's video-recording path, which some USB microphones give nothing to: their
-videos came out silent while Voice Recorder recorded the same mic fine.
+A video recorder that takes its sound straight from the input **you** choose (a USB microphone,
+say), at the **sample rate** you choose, with a mic gain, clip warnings and a live meter. It exists
+because the phone's own camera apps take the sound through Android's video-recording path, which
+some USB microphones give nothing to: their videos came out silent, while an app reading the mic
+directly recorded it fine.
 
 ## Features
 
-- **Sound as Voice Recorder takes it:** one `AudioRecord` reads the chosen input directly. The
+- **Sound straight from the chosen input:** one `AudioRecord` reads it directly. The
   **Input** row lists every attached capture device (phone mic, wired or Bluetooth headset, USB
   microphones and interfaces), remembers the choice across reconnects, shows *"Recording from: …"*
   while recording so you can see the USB mic is really in use, and turns red when the chosen
@@ -103,7 +103,9 @@ update-phone.bat       builds, then installs onto the phone connected over USB (
 ```
 
 Or copy the APK to the phone and open it there. `local.properties` must point at the Android SDK
-(`sdk.dir=`, forward slashes) and name the signing key (`debugKeystore=`, the voice recorder's).
+(`sdk.dir=`, forward slashes). It may also name a keystore to sign with (`debugKeystore=`); without
+one, the build signs with this PC's own debug key, and its APK can't update a copy installed from a
+release, which is signed with another.
 
 ## Limits
 
