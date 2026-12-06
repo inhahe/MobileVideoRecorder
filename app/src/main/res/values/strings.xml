@@ -26,7 +26,6 @@
     <string name="status_line">%1$s · %2$s · about %3$s left</string>
 
     <!-- Input -->
-    <string name="input_automatic">Automatic (system default)</string>
     <string name="input_picker_title">Record sound from</string>
     <string name="input_missing_title">Input not connected</string>
     <string name="input_missing_message">%1$s isn\'t connected. Plug it in, or choose another input. (The app never records from the phone\'s own microphone in its place.)</string>

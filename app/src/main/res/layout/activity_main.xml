@@ -115,13 +115,6 @@
                 android:textColor="#FFFFFF"
                 tools:text="USB Audio Device (USB)" />
 
-            <!-- Tapping the row chooses the input: the arrow says so. -->
-            <ImageView
-                android:layout_width="24dp"
-                android:layout_height="24dp"
-                android:importantForAccessibility="no"
-                android:src="@drawable/ic_drop_down" />
-
             <TextView
                 android:id="@+id/clipInput"
                 android:layout_width="wrap_content"
@@ -133,6 +126,14 @@
                 android:textColor="#FFFFFF"
                 android:textStyle="bold"
                 android:visibility="invisible" />
+
+            <!-- Tapping the row chooses the input, recording or not: the arrow says so, at the
+                 line's end as on the lines below. -->
+            <ImageView
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_drop_down" />
         </LinearLayout>
 
         <TextView

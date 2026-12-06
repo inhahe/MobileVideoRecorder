@@ -25,6 +25,14 @@ class InputDevicesTest {
     private fun builtin(id: Int = 1, name: String = "SM-G991U") =
         InputOption(id, AudioDeviceInfo.TYPE_BUILTIN_MIC, name)
 
+    @Test fun `the list ticks Automatic, the input chosen, or one of its type come back`() {
+        val options = listOf(builtin(), usb(7, "Blue Yeti"))
+        assertEquals("Automatic", 0, InputDevices.listIndex(options, InputDevices.AUTOMATIC))
+        assertEquals("the very input", 2, InputDevices.listIndex(options, usb(7, "Blue Yeti").key))
+        assertEquals("a USB mic plugged in again, its name another", 2, InputDevices.listIndex(options, usb(9, "Yeti X").key))
+        assertEquals("nothing of its type attached", -1, InputDevices.listIndex(listOf(builtin()), usb(7).key))
+    }
+
     @Test fun `the built-in mic is named for what it is, not the phone model`() {
         assertEquals("Phone microphone", builtin().label)
     }

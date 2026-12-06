@@ -23,6 +23,7 @@ import android.widget.AutoCompleteTextView
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.SeekBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
@@ -377,6 +378,12 @@ class MainActivity : AppCompatActivity() {
         tooltipText = s
     }
 
+    /** Ends the line with the ▾ that says tapping it opens a choice, while it does ([on]). */
+    private fun TextView.markChoice(on: Boolean) {
+        if ((compoundDrawablesRelative[2] != null) == on) return
+        setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, if (on) R.drawable.ic_drop_down else 0, 0)
+    }
+
     /** Enables or disables an icon button, dimmed while it can't be used: an icon has no look of its own for that. */
     private fun ImageButton.setUsable(on: Boolean) {
         isEnabled = on
@@ -420,15 +427,10 @@ class MainActivity : AppCompatActivity() {
             val label = AudioFormatSpec.hzLabel(rate)
             if (rate in native) getString(R.string.rate_native, label) else label
         }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.rate_picker_title)
-            .setSingleChoiceItems(labels.toTypedArray(), rates.indexOf(spec.sampleRate)) { dialog, which ->
-                settings.sampleRate = rates[which]
-                dialog.dismiss()
-                refreshUi()
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+        chooseOne(R.string.rate_picker_title, labels, rates.indexOf(spec.sampleRate)) {
+            settings.sampleRate = rates[it]
+            refreshUi()
+        }
     }
 
     // --- gain -------------------------------------------------------------------
@@ -1044,7 +1046,9 @@ class MainActivity : AppCompatActivity() {
         binding.flipButton.setUsable(!recordingNow && CameraCatalog.hasOther(this, settings.lensFacing))
         binding.settingsButton.setUsable(!recordingNow)
         binding.soundValue.isEnabled = !recordingNow
+        binding.soundValue.markChoice(!recordingNow)
         binding.nameValue.isEnabled = !recordingNow
+        binding.nameValue.markChoice(!recordingNow)
         binding.storageNote.visibility = if (PermissionUtil.hasStoragePermission(this)) View.GONE else View.VISIBLE
 
         val options = InputDevices.options(this)

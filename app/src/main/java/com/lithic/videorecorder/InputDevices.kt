@@ -155,6 +155,14 @@ object InputDevices {
     }
 
     /**
+     * Where [key] stands in the list of inputs offered, [AUTOMATIC] first and then [options]: 0
+     * for Automatic, the place of the option it [match]es, or -1 when nothing attached does.
+     * (Not in the voice recorder's copy.)
+     */
+    fun listIndex(options: List<InputOption>, key: String?): Int =
+        if (key.isNullOrEmpty()) 0 else match(options, key)?.let { options.indexOf(it) + 1 } ?: -1
+
+    /**
      * True when [key] names a specific input and nothing attached satisfies it. In that state
      * nothing may record: setting no preference would let Android route to the phone's own mic, so
      * the user is asked to pick an input instead. [AUTOMATIC] is never unavailable, because it

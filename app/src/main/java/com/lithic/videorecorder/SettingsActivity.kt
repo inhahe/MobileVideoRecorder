@@ -10,7 +10,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 
 /**
@@ -41,6 +40,22 @@ class SettingsActivity : AppCompatActivity() {
             settings.saveDirectory = DirectoryPickerDialog.pathOf(result)
             refresh()
         }
+    }
+
+    /** An input plugged in or out: the Microphone input row says whether the chosen one is there. */
+    private val deviceCallback = object : android.media.AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(added: Array<out android.media.AudioDeviceInfo>?) = refresh()
+        override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>?) = refresh()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        getSystemService(android.media.AudioManager::class.java).registerAudioDeviceCallback(deviceCallback, null)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        getSystemService(android.media.AudioManager::class.java).unregisterAudioDeviceCallback(deviceCallback)
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
@@ -188,17 +203,11 @@ class SettingsActivity : AppCompatActivity() {
         else -> getString(R.string.processing_raw_fallback)
     }
 
-    private fun choose(title: Int, labels: List<String>, checked: Int, onChosen: (Int) -> Unit) {
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setSingleChoiceItems(labels.toTypedArray(), checked) { dialog, which ->
-                onChosen(which)
-                dialog.dismiss()
-                refresh()
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-    }
+    private fun choose(title: Int, labels: List<String>, checked: Int, onChosen: (Int) -> Unit) =
+        chooseOne(title, labels, checked) {
+            onChosen(it)
+            refresh()
+        }
 
     private fun dp(value: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
