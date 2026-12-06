@@ -42,8 +42,12 @@
             </intent-filter>
         </activity>
 
+        <!-- Turning the phone lays the rows out again rather than remaking the screen, which
+             would close a choice's dialog left open (chooseOne): nothing in it depends on the
+             orientation it was made in (padBelowActionBar follows the layout). -->
         <activity
             android:name=".SettingsActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:exported="false"
             android:parentActivityName=".MainActivity" />
 
