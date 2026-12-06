@@ -115,6 +115,13 @@
                 android:textColor="#FFFFFF"
                 tools:text="USB Audio Device (USB)" />
 
+            <!-- Tapping the row chooses the input: the arrow says so. -->
+            <ImageView
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_drop_down" />
+
             <TextView
                 android:id="@+id/clipInput"
                 android:layout_width="wrap_content"
@@ -141,6 +148,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="?attr/selectableItemBackground"
+            android:drawableEnd="@drawable/ic_drop_down"
             android:minHeight="32dp"
             android:gravity="center_vertical"
             android:textColor="#FFFFFF"
@@ -205,6 +213,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="?attr/selectableItemBackground"
+            android:drawableEnd="@drawable/ic_drop_down"
             android:ellipsize="middle"
             android:maxLines="1"
             android:minHeight="32dp"

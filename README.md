@@ -8,11 +8,12 @@ directly recorded it fine.
 
 ## Features
 
-- **Sound straight from the chosen input:** one `AudioRecord` reads it directly. The
-  **Input** row lists every attached capture device (phone mic, wired or Bluetooth headset, USB
-  microphones and interfaces), remembers the choice across reconnects, shows *"Recording from: …"*
-  while recording so you can see the USB mic is really in use, and turns red when the chosen
-  input is missing.
+- **Sound straight from the chosen input:** one `AudioRecord` reads it directly. Tap the
+  **Input ▾** line at the top of the camera screen's panel (or Settings › *Microphone input*) to
+  choose from every attached capture device (phone mic, wired or Bluetooth headset, USB
+  microphones and interfaces). The choice is remembered across reconnects; *"Recording from: …"*
+  shows while recording so you can see the USB mic is really in use, and the line turns red when
+  the chosen input is missing.
 - **No silent fallback to the phone's mic:** if the chosen input isn't connected when you press
   Record, the app asks you to plug it in or pick another. If it's unplugged during a video, the
   recording stops there and is saved, rather than carrying on with the phone's own microphone.

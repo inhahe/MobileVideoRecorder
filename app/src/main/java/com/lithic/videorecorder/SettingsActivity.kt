@@ -115,6 +115,13 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         section(R.string.section_sound)
+        // The camera screen's Input row offers it too.
+        row(R.string.setting_input, { InputDevices.summary(InputDevices.options(this), settings.inputDeviceKey) }) {
+            InputPicker.show(this, settings.inputDeviceKey) { key ->
+                settings.inputDeviceKey = key
+                refresh()
+            }
+        }
         row(R.string.setting_rate, { AudioFormatSpec.hzLabel(settings.audioSpec().sampleRate) }) {
             val spec = settings.audioSpec()
             val rates = SampleRateSupport.supported(AudioFormat.M4A, spec.channels)

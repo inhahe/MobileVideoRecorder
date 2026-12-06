@@ -95,6 +95,7 @@
     <string name="bitrate_default">Default for the size (%1$s)</string>
     <string name="setting_stabilization">Video stabilization</string>
     <string name="stabilization_unavailable">Not available on this camera</string>
+    <string name="setting_input">Microphone input</string>
     <string name="setting_rate">Sample rate</string>
     <string name="setting_channels">Channels</string>
     <string name="mono">Mono</string>

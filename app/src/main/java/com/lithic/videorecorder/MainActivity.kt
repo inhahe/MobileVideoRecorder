@@ -385,22 +385,7 @@ class MainActivity : AppCompatActivity() {
 
     // --- input device (as the voice recorder chooses it) -----------------------
 
-    private fun showInputPicker() {
-        val options = InputDevices.options(this)
-        val labels = listOf(getString(R.string.input_automatic)) + options.map { it.label }
-        val keys = listOf(InputDevices.AUTOMATIC) + options.map { it.key }
-        val current = settings.inputDeviceKey
-        val checked = keys.indexOfFirst { it == current }
-            .let { if (it >= 0) it else InputDevices.match(options, current)?.let { m -> keys.indexOf(m.key) } ?: -1 }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.input_picker_title)
-            .setSingleChoiceItems(labels.toTypedArray(), checked) { dialog, which ->
-                applyInput(keys[which])
-                dialog.dismiss()
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-    }
+    private fun showInputPicker() = InputPicker.show(this, settings.inputDeviceKey, ::applyInput)
 
     private fun applyInput(key: String) {
         settings.inputDeviceKey = key
