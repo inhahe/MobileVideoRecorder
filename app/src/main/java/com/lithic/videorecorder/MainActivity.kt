@@ -65,8 +65,6 @@ class MainActivity : AppCompatActivity() {
 
     private var cameraOpen = false
     private var format: PictureFormat? = null
-    /** The preview's surface's size, as it last said ([SurfaceHolder.Callback.surfaceChanged]); null while it has none. */
-    private var previewSurfaceSize: VideoSize? = null
     /** How far the status bar covers the top of the screen (edge-to-edge): the preview starts below it. */
     private var topInset = 0
 
@@ -142,15 +140,12 @@ class MainActivity : AppCompatActivity() {
             override fun surfaceCreated(holder: SurfaceHolder) {}
 
             // Made, or of the size asked for (openCamera): what the camera may open into.
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                previewSurfaceSize = VideoSize(width, height)
-                openCamera()
-            }
+            override fun surfaceChanged(holder: SurfaceHolder, pixelFormat: Int, width: Int, height: Int) = openCamera()
 
-            // The camera must have let go of the surface before this returns. A take can't go on
-            // without it: this comes as the screen leaves, which ends a take anyway (onStop).
+            // The camera must have let go of the surface before this returns (up to a few seconds,
+            // CameraController.close). A take can't go on without it: this comes as the screen
+            // leaves, which ends a take anyway (onStop).
             override fun surfaceDestroyed(holder: SurfaceHolder) {
-                previewSurfaceSize = null
                 stopRecording()
                 cameraOpen = false
                 camera.close()
@@ -247,45 +242,53 @@ class MainActivity : AppCompatActivity() {
         PermissionUtil.hasCameraPermission(this) && PermissionUtil.hasMicPermission(this)
 
     /**
-     * Opens the camera the settings name into the preview ([showPreview]), unless it is open or
-     * the preview has no surface yet.
+     * Opens the camera the settings name into the preview, unless it is open already. The camera's
+     * preview stream takes the size its surface has, which `setFixedSize` fixes, whatever the
+     * view's size: the size of the preview's frames is asked for first (before the surface is
+     * made, when it isn't yet), and the camera opens once the surface has it ([previewSurfaceIs];
+     * [SurfaceHolder.Callback.surfaceChanged] calls this again when it does). Meanwhile the camera
+     * that was open (the other lens's) is closed, rather than stream into a surface being remade.
      */
     private fun openCamera() {
-        val surfaceSize = previewSurfaceSize
-        if (cameraOpen || surfaceSize == null || !hasCapturePermissions()) return
+        if (cameraOpen || !hasCapturePermissions()) return
+        val holder = binding.preview.holder
         val f = PictureFormat.resolve(this, settings)
         if (f == null) {
-            Toast.makeText(this, R.string.no_camera, Toast.LENGTH_LONG).show()
+            // Said once, when there is a preview for the camera to be missing from.
+            if (holder.surface.isValid) Toast.makeText(this, R.string.no_camera, Toast.LENGTH_LONG).show()
             return
         }
         format = f
         fitPreview()
-        if (!showPreview(f, surfaceSize)) return
+        val size = f.camera.previewSize(f.size)
+        holder.setFixedSize(size.width, size.height) // nothing if asked for already
+        if (!previewSurfaceIs(size)) {
+            camera.closeSoon()
+            if (holder.surface.isValid) {
+                val frame = holder.surfaceFrame
+                android.util.Log.i(LOG_TAG, "Preview: its surface is ${frame.width()}x${frame.height()}; waiting for ${size.width}x${size.height}")
+            }
+            return
+        }
         cameraOpen = true
-        camera.open(f, binding.preview.holder.surface, settings.stabilization) {
+        camera.open(f, holder.surface, settings.stabilization) {
             runOnUiThread { refreshLockButton() }
         }
         refreshUi()
     }
 
-    /**
-     * Gives the preview's surface the size of [f]'s preview frames, which the camera's stream takes
-     * from it: whether it has that size now ([surfaceSize]), else it is asked for, and
-     * [SurfaceHolder.Callback.surfaceChanged] opens the camera once it has. A SurfaceView's frames
-     * keep the size asked for (`setFixedSize`) whatever its view's size, as a TextureView's don't
-     * (it sets them to its view's whenever it is resized or its layer remade): a session made
-     * then would stream the preview in another shape, stretched into the view.
-     */
-    private fun showPreview(f: PictureFormat, surfaceSize: VideoSize): Boolean {
-        val size = f.camera.previewSize(f.size)
-        binding.preview.holder.setFixedSize(size.width, size.height) // nothing if asked already
-        return surfaceSize == size
+    /** Whether the preview's surface is there, and of [size]. */
+    private fun previewSurfaceIs(size: VideoSize): Boolean {
+        val holder = binding.preview.holder
+        if (!holder.surface.isValid) return false
+        val frame = holder.surfaceFrame
+        return frame.width() == size.width && frame.height() == size.height
     }
 
-    /** Closes the camera, whatever state it is in (closing a closed one does nothing). */
+    /** Closes the camera, whatever state it is in (closing a closed one does nothing), in order with its opening again. */
     private fun closeCamera() {
         cameraOpen = false
-        thread(name = "camera-close") { camera.close() }
+        camera.closeSoon()
     }
 
     private fun flipCamera() {
@@ -315,8 +318,9 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Sizes the preview to the video's shape, as wide as the screen allows, from the top. The
-     * camera's frames come sideways (the sensor's orientation); the preview's texture turns them
-     * upright on a portrait screen, so its shape is the video's, turned.
+     * camera's frames come sideways (the sensor's orientation), marked to be turned upright on a
+     * portrait screen, which the screen's compositor does: the preview's shape is the video's,
+     * turned.
      */
     private fun fitPreview() {
         val f = format ?: return
@@ -649,7 +653,6 @@ class MainActivity : AppCompatActivity() {
                 binding.spectrumView.setActive(false)
                 analyzer.reset()
                 onRecordingStopped(report, reason, error)
-                if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) closeCamera()
                 refreshUi()
             }
         }

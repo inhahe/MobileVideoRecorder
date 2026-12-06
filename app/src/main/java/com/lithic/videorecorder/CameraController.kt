@@ -177,6 +177,11 @@ class CameraController(context: Context, private val onError: (message: String, 
         await(done)
     }
 
+    /** [close], without waiting: in order with what is asked of the camera before and after. */
+    fun closeSoon() {
+        handler.post { closeNow() }
+    }
+
     /** Whether [t] is the camera's own thread. */
     fun runsOn(t: Thread): Boolean = t === thread
 
@@ -224,6 +229,7 @@ class CameraController(context: Context, private val onError: (message: String, 
         session = null
         opening = false
         generation++
+        configured() // closed: no session is coming for what waits
         onError(message, true)
     }
 
