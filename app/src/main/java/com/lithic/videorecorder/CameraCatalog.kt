@@ -1,7 +1,6 @@
 package com.lithic.videorecorder
 
 import android.content.Context
-import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
@@ -94,7 +93,8 @@ object CameraCatalog {
         val facing = chars[CameraCharacteristics.LENS_FACING] ?: return null
         if (facing == CameraCharacteristics.LENS_FACING_EXTERNAL) return null
         val codecSizes = map.getOutputSizes(MediaCodec::class.java)?.map { VideoSize(it.width, it.height) } ?: return null
-        val previewSizes = map.getOutputSizes(SurfaceTexture::class.java)?.map { VideoSize(it.width, it.height) }.orEmpty()
+        // The preview is a SurfaceView's (MainActivity.showPreview).
+        val previewSizes = map.getOutputSizes(android.view.SurfaceHolder::class.java)?.map { VideoSize(it.width, it.height) }.orEmpty()
         val fixed = chars[CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES]
             ?.filter { it.lower == it.upper }?.map { it.upper }?.toSet().orEmpty()
         val stabilization = chars[CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES]

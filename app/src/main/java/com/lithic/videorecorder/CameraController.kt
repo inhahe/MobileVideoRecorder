@@ -2,7 +2,6 @@ package com.lithic.videorecorder
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
@@ -45,10 +44,8 @@ class CameraController(context: Context, private val onError: (message: String, 
     /** Counts [open] calls: a camera that opens for an older one is closed at once. */
     private var openGeneration = 0
     private var opening = false
+    /** The preview's surface, its view's: not this class's to release. */
     private var previewSurface: Surface? = null
-    /** What [previewSurface] draws into, and the size its frames must be: the video's shape. */
-    private var previewTexture: SurfaceTexture? = null
-    private var previewSize: VideoSize? = null
     private var recordSurface: Surface? = null
     private var recordFailed: ((String) -> Unit)? = null
     private var onReady: (() -> Unit)? = null
@@ -64,20 +61,20 @@ class CameraController(context: Context, private val onError: (message: String, 
         private set
 
     /**
-     * Opens the camera [format] names and shows its preview in [texture]. Closes whatever was
-     * open first. [onReady] runs on the camera's thread once the preview is running.
+     * Opens the camera [format] names and shows its preview in [preview], a surface already of
+     * the preview's size ([CameraInfo.previewSize]): the camera's stream takes the size its
+     * surface has. Closes whatever was open first. [onReady] runs on the camera's thread once the
+     * preview is running.
      */
     @SuppressLint("MissingPermission") // CAMERA is checked before this is called.
-    fun open(format: PictureFormat, texture: SurfaceTexture, stabilization: Boolean, onReady: () -> Unit = {}) {
+    fun open(format: PictureFormat, preview: Surface, stabilization: Boolean, onReady: () -> Unit = {}) {
         locked = false
         handler.post {
             closeNow()
             this.format = format
             this.stabilization = stabilization
             this.onReady = onReady
-            previewTexture = texture
-            previewSize = format.camera.previewSize(format.size)
-            previewSurface = Surface(texture)
+            previewSurface = preview
             val wanted = ++openGeneration
             opening = true
             try {
@@ -168,31 +165,9 @@ class CameraController(context: Context, private val onError: (message: String, 
     }
 
     /**
-     * The preview's view was resized, which sets its frames' size to the view's: they are set back
-     * to the video's shape ([sizePreview]), for the next session.
+     * Closes the camera; [open] may follow. Waits until it is closed: then it uses neither the
+     * preview's surface, which may go after, nor the encoder's.
      */
-    fun previewResized() {
-        handler.post { sizePreview() }
-    }
-
-    /**
-     * Sets the preview's frames to the video's shape, which the view is laid out to. A session's
-     * preview stream takes the size its texture has when the session is made, and `TextureView`
-     * sets that to the view's own size whenever the view is resized or its layer remade (back
-     * from another screen): a session made after that, such as the one a recording starts, would
-     * stream frames of another shape, which the view stretches into its own. The video's
-     * frames, from the encoder's surface, are never affected.
-     */
-    private fun sizePreview() {
-        val size = previewSize ?: return
-        try {
-            previewTexture?.setDefaultBufferSize(size.width, size.height)
-        } catch (_: Throwable) {
-            // Released with its view: the next open() brings a new one.
-        }
-    }
-
-    /** Closes the camera; [open] may follow. Waits until it is closed. */
     fun close() {
         val done = CountDownLatch(1)
         handler.post {
@@ -230,13 +205,12 @@ class CameraController(context: Context, private val onError: (message: String, 
         session = null
         try { device?.close() } catch (_: Throwable) {}
         device = null
-        previewSurface?.release()
         previewSurface = null
-        previewTexture = null
-        previewSize = null
         recordSurface = null
         recordFailed = null
         onReady = null
+        // The session being made won't be: what waited for it goes on (a stop, the surfaces free).
+        configured()
     }
 
     /**
@@ -278,16 +252,33 @@ class CameraController(context: Context, private val onError: (message: String, 
     }
 
     /**
+     * What waits for the session being made ([configure]'s `then`): run once a session is running
+     * or has failed, or the camera closes, whichever comes first ([configured]).
+     */
+    private var afterConfigure: (() -> Unit)? = null
+
+    /** Runs what waits for the session being made ([afterConfigure]), once. */
+    private fun configured() {
+        val then = afterConfigure ?: return
+        afterConfigure = null
+        then()
+    }
+
+    /**
      * A new session for [targets], with the repeating request running. [then] runs once it is
-     * running or has failed, unless a newer session replaced it first.
+     * running or has failed, or the camera closes; if a newer session replaces it first, once that
+     * one is.
      */
     @Suppress("DEPRECATION") // createCaptureSession(List): the simplest form, available back to API 26.
     private fun configure(then: (() -> Unit)? = null) {
+        if (then != null) {
+            val before = afterConfigure
+            afterConfigure = if (before == null) then else ({ before(); then() })
+        }
         val camera = device ?: run {
-            then?.invoke()
+            configured()
             return
         }
-        sizePreview() // whatever the view did to it since the last session
         val surfaces = targets()
         val forRecording = recordSurface != null
         val gen = ++generation
@@ -315,18 +306,18 @@ class CameraController(context: Context, private val onError: (message: String, 
                     } catch (t: Throwable) {
                         failed(t.message ?: t.toString(), forRecording)
                     }
-                    then?.invoke()
+                    configured()
                 }
 
                 override fun onConfigureFailed(s: CameraCaptureSession) {
                     if (gen != generation) return
                     failed("The camera can't stream this size and frame rate together with the preview", forRecording)
-                    then?.invoke()
+                    configured()
                 }
             }, handler)
         } catch (t: Throwable) {
             failed(t.message ?: t.toString(), forRecording)
-            then?.invoke()
+            configured()
         }
     }
 

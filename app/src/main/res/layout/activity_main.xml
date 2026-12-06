@@ -8,8 +8,9 @@
     android:background="@android:color/black">
 
     <!-- Sized in code to the video's shape (MainActivity.fitPreview), from the top, so that the
-         panel below covers as little of it as it can. Tapping it hides or shows the panel. -->
-    <TextureView
+         panel below covers as little of it as it can. Tapping it hides or shows the panel. A
+         SurfaceView, whose frames' size is the app's alone (MainActivity.showPreview). -->
+    <SurfaceView
         android:id="@+id/preview"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
