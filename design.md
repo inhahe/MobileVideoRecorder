@@ -304,3 +304,8 @@ What the JVM tests can't reach, in the order worth checking:
    length back: on FAT32 the refusal should come through Android's storage layer as EFBIG
    (`CardFiles.refusedForSize`; a line "a try found ..." says what it found). Any other error
    gives no answer, which splits all the same, but leaves the card to be tried again by every take.
+10. **The preview's shape:** the preview, upright and unstretched, keeps the video's shape when
+   the app opens, after Record's pause, coming back from Settings and from Home, and after Flip
+   (to a lens with another preview size too); leaving the screen mid-take saves the take. A line
+   "Preview: its surface is ..." in `adb logcat -s VideoRecorder` says the camera waited for its
+   surface's size: once at most each time the preview comes up.
