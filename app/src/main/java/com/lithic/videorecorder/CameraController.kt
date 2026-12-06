@@ -46,6 +46,9 @@ class CameraController(context: Context, private val onError: (message: String, 
     private var openGeneration = 0
     private var opening = false
     private var previewSurface: Surface? = null
+    /** What [previewSurface] draws into, and the size its frames must be: the video's shape. */
+    private var previewTexture: SurfaceTexture? = null
+    private var previewSize: VideoSize? = null
     private var recordSurface: Surface? = null
     private var recordFailed: ((String) -> Unit)? = null
     private var onReady: (() -> Unit)? = null
@@ -72,8 +75,8 @@ class CameraController(context: Context, private val onError: (message: String, 
             this.format = format
             this.stabilization = stabilization
             this.onReady = onReady
-            val preview = format.camera.previewSize(format.size)
-            texture.setDefaultBufferSize(preview.width, preview.height)
+            previewTexture = texture
+            previewSize = format.camera.previewSize(format.size)
             previewSurface = Surface(texture)
             val wanted = ++openGeneration
             opening = true
@@ -164,6 +167,31 @@ class CameraController(context: Context, private val onError: (message: String, 
         }
     }
 
+    /**
+     * The preview's view was resized, which sets its frames' size to the view's: they are set back
+     * to the video's shape ([sizePreview]), for the next session.
+     */
+    fun previewResized() {
+        handler.post { sizePreview() }
+    }
+
+    /**
+     * Sets the preview's frames to the video's shape, which the view is laid out to. A session's
+     * preview stream takes the size its texture has when the session is made, and `TextureView`
+     * sets that to the view's own size whenever the view is resized or its layer remade (back
+     * from another screen): a session made after that, such as the one a recording starts, would
+     * stream frames of another shape, which the view stretches into its own. The video's
+     * frames, from the encoder's surface, are never affected.
+     */
+    private fun sizePreview() {
+        val size = previewSize ?: return
+        try {
+            previewTexture?.setDefaultBufferSize(size.width, size.height)
+        } catch (_: Throwable) {
+            // Released with its view: the next open() brings a new one.
+        }
+    }
+
     /** Closes the camera; [open] may follow. Waits until it is closed. */
     fun close() {
         val done = CountDownLatch(1)
@@ -204,6 +232,8 @@ class CameraController(context: Context, private val onError: (message: String, 
         device = null
         previewSurface?.release()
         previewSurface = null
+        previewTexture = null
+        previewSize = null
         recordSurface = null
         recordFailed = null
         onReady = null
@@ -257,6 +287,7 @@ class CameraController(context: Context, private val onError: (message: String, 
             then?.invoke()
             return
         }
+        sizePreview() // whatever the view did to it since the last session
         val surfaces = targets()
         val forRecording = recordSurface != null
         val gen = ++generation
