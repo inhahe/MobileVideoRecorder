@@ -93,6 +93,9 @@
     <string name="setting_video_bitrate">Video bitrate</string>
     <string name="bitrate_default">Default for the size (%1$s)</string>
     <string name="setting_stabilization">Video stabilization</string>
+    <string name="setting_mirror_preview">Mirror front camera preview</string>
+    <string name="mirror_preview_on">On: as in a mirror (the video isn\'t mirrored)</string>
+    <string name="mirror_preview_off">Off: as the video records it</string>
     <string name="stabilization_unavailable">Not available on this camera</string>
     <string name="setting_input">Microphone input</string>
     <string name="setting_rate">Sample rate</string>

@@ -128,6 +128,13 @@ class SettingsActivity : AppCompatActivity() {
                 refresh()
             }
         }
+        // Before Android 13 a camera can't be told how to mirror its preview: the front's is.
+        if (CameraController.CAN_SET_PREVIEW_MIRROR) {
+            row(R.string.setting_mirror_preview, { getString(if (settings.mirrorFrontPreview) R.string.mirror_preview_on else R.string.mirror_preview_off) }) {
+                settings.mirrorFrontPreview = !settings.mirrorFrontPreview
+                refresh()
+            }
+        }
 
         section(R.string.section_sound)
         // The camera screen's Input row offers it too.

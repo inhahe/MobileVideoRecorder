@@ -112,7 +112,11 @@ captured sound frame's time in `TIMEBASE_MONOTONIC`.
 - Orientation: the screen is portrait-only; the MP4's orientation hint is the sensor's orientation
   plus the quarter turn the controls stand at when Record is pressed (`AvTiming.buttonTurn`, from
   `OrientationEventListener`, which keeps its last turn while the phone lies flat), the other way
-  for the front camera: the video comes out the way the user sees the controls. The preview is sized to the video's shape, below the status bar, at the
+  for the front camera: the video comes out the way the user sees the controls. The front
+  camera's video is never mirrored (an encoder's surface takes no mirror mode); its preview is
+  shown as the video records it, unless Settings › *Mirror front camera preview* asks for a
+  mirror's (`OutputConfiguration.setMirrorMode` on the preview's output, Android 13 and later:
+  before, Android always mirrors it). The preview is sized to the video's shape, below the status bar, at the
   top; the controls' panel covers its lower part, so tapping the preview hides and shows it.
 - Edge-to-edge (targetSdk 35): the camera screen pads its top bar and panel by the system bars'
   insets itself; the settings screen uses the voice recorder's `padBelowActionBar`.
@@ -306,7 +310,7 @@ What the JVM tests can't reach, in the order worth checking:
    length back: on FAT32 the refusal should come through Android's storage layer as EFBIG
    (`CardFiles.refusedForSize`; a line "a try found ..." says what it found). Any other error
    gives no answer, which splits all the same, but leaves the card to be tried again by every take.
-10. **The preview's shape:** the preview, upright and unstretched, keeps the video's shape when
+10. **The preview's shape:** with the front camera, the preview not mirrored (writing reads as it does in the video) unless Settings › *Mirror front camera preview* is on; the preview, upright and unstretched, keeps the video's shape when
    the app opens, after Record's pause, coming back from Settings and from Home, and after Flip
    (to a lens with another preview size too); leaving the screen mid-take saves the take. A line
    "Preview: its surface is ..." in `adb logcat -s VideoRecorder` says the camera waited for its

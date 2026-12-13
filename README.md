@@ -43,7 +43,10 @@ directly recorded it fine.
   can hold exactly (24, 25, 30, 60), with the bitrate of your choice (default: about what the
   phone's own camera uses). The **lock** (Lock AE/AF; it turns yellow) holds exposure, white
   balance and focus where they are, so the picture doesn't brighten, darken or refocus as you move;
-  optional video stabilization.
+  optional video stabilization. The front camera's preview shows the picture as the video records
+  it, not mirrored; Settings › *Mirror front camera preview* shows it as a mirror would, as phones'
+  camera apps do (Android 13 and later; before that it is always mirrored). The video itself is
+  never mirrored.
 - **Portrait or landscape:** the buttons turn to stay upright however you hold the phone (the
   screen itself stays portrait, as in the phone's own camera), and the video comes out the way
   they stand when you press Record. Held flat, to film something on a table, the phone keeps the

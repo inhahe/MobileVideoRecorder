@@ -7,6 +7,8 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.OutputConfiguration
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Range
@@ -51,6 +53,7 @@ class CameraController(context: Context, private val onError: (message: String, 
     private var onReady: (() -> Unit)? = null
     private var format: PictureFormat? = null
     private var stabilization = false
+    private var mirrorPreview = false
 
     /**
      * Whether exposure, white balance and focus are held where they are ([setLocked]). Set at
@@ -63,16 +66,19 @@ class CameraController(context: Context, private val onError: (message: String, 
     /**
      * Opens the camera [format] names and shows its preview in [preview], a surface already of
      * the preview's size ([CameraInfo.previewSize]): the camera's stream takes the size its
-     * surface has. Closes whatever was open first. [onReady] runs on the camera's thread once the
+     * surface has. [mirrorPreview]: whether a front camera's preview is mirrored, as in a mirror,
+     * rather than shown as the video records it ([CAN_SET_PREVIEW_MIRROR]: before Android 13 it
+     * always is). Closes whatever was open first. [onReady] runs on the camera's thread once the
      * preview is running.
      */
     @SuppressLint("MissingPermission") // CAMERA is checked before this is called.
-    fun open(format: PictureFormat, preview: Surface, stabilization: Boolean, onReady: () -> Unit = {}) {
+    fun open(format: PictureFormat, preview: Surface, stabilization: Boolean, mirrorPreview: Boolean, onReady: () -> Unit = {}) {
         locked = false
         handler.post {
             closeNow()
             this.format = format
             this.stabilization = stabilization
+            this.mirrorPreview = mirrorPreview
             this.onReady = onReady
             previewSurface = preview
             val wanted = ++openGeneration
@@ -271,11 +277,25 @@ class CameraController(context: Context, private val onError: (message: String, 
     }
 
     /**
+     * How a session streams into [surface]: the preview mirrored or not ([mirrorPreview]; a mirror
+     * mode means anything only to a front camera, and to the preview: the encoder's frames are
+     * never mirrored). Before Android 13, as the camera does by default: a front camera's preview
+     * mirrored.
+     */
+    private fun output(surface: Surface): OutputConfiguration = OutputConfiguration(surface).apply {
+        if (surface === previewSurface && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            mirrorMode = if (mirrorPreview) OutputConfiguration.MIRROR_MODE_AUTO else OutputConfiguration.MIRROR_MODE_NONE
+        }
+    }
+
+    /**
      * A new session for [targets], with the repeating request running. [then] runs once it is
      * running or has failed, or the camera closes; if a newer session replaces it first, once that
      * one is.
      */
-    @Suppress("DEPRECATION") // createCaptureSession(List): the simplest form, available back to API 26.
+    // createCaptureSessionByOutputConfigurations: deprecated for SessionConfiguration, which
+    // needs API 28; this app goes back to 26.
+    @Suppress("DEPRECATION")
     private fun configure(then: (() -> Unit)? = null) {
         if (then != null) {
             val before = afterConfigure
@@ -290,7 +310,7 @@ class CameraController(context: Context, private val onError: (message: String, 
         val gen = ++generation
         session = null
         try {
-            camera.createCaptureSession(surfaces, object : CameraCaptureSession.StateCallback() {
+            camera.createCaptureSessionByOutputConfigurations(surfaces.map(::output), object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(s: CameraCaptureSession) {
                     if (gen != generation || device !== camera) {
                         try { s.close() } catch (_: Throwable) {}
@@ -362,6 +382,9 @@ class CameraController(context: Context, private val onError: (message: String, 
     }
 
     companion object {
+        /** Whether a camera can be told how to mirror its preview (`OutputConfiguration.setMirrorMode`, Android 13). */
+        val CAN_SET_PREVIEW_MIRROR = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
         private const val STOP_TIMEOUT_S = 3L
         private const val AWAIT_STEP_MS = 50L
     }

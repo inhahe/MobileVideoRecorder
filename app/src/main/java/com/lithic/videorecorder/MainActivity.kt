@@ -272,7 +272,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         cameraOpen = true
-        camera.open(f, holder.surface, settings.stabilization) {
+        camera.open(f, holder.surface, settings.stabilization, settings.mirrorFrontPreview) {
             runOnUiThread { refreshLockButton() }
         }
         refreshUi()

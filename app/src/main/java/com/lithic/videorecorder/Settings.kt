@@ -52,6 +52,15 @@ class Settings(context: Context) {
         get() = prefs.getBoolean(KEY_STABILIZATION, false)
         set(value) = prefs.edit().putBoolean(KEY_STABILIZATION, value).apply()
 
+    /**
+     * Whether the front camera's preview is mirrored, as a mirror shows one (and phones' camera
+     * apps do), rather than as the video records it. Off by default: the preview looks as the
+     * video will. Android 13 and later ([CameraController]).
+     */
+    var mirrorFrontPreview: Boolean
+        get() = prefs.getBoolean(KEY_MIRROR_FRONT_PREVIEW, false)
+        set(value) = prefs.edit().putBoolean(KEY_MIRROR_FRONT_PREVIEW, value).apply()
+
     // --- sound (as the voice recorder records it) -----------------------------
 
     /** Sample rate of the sound; snapped to what this device's AAC encoder really does ([audioSpec]). */
@@ -230,6 +239,7 @@ class Settings(context: Context) {
         private const val KEY_FPS = "fps"
         private const val KEY_VIDEO_BITRATE = "video_bitrate_mbps"
         private const val KEY_STABILIZATION = "stabilization"
+        private const val KEY_MIRROR_FRONT_PREVIEW = "mirror_front_preview"
         private const val KEY_SAMPLE_RATE = "sample_rate"
         private const val KEY_CHANNELS = "channels"
         private const val KEY_AUDIO_BITRATE = "audio_bitrate_kbps"
