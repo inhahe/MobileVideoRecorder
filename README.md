@@ -6,6 +6,13 @@ because the phone's own camera apps take the sound through Android's video-recor
 some USB microphones give nothing to: their videos came out silent, while an app reading the mic
 directly recorded it fine.
 
+<p>
+  <img src="docs/screenshots/camera.jpg" width="300" alt="The camera screen: the preview, and below it the input, the sound's format, the mic gain, the level meter, the next file's name and Record">
+  <img src="docs/screenshots/settings.png" width="300" alt="Settings: the picture (camera, size, frame rate, bitrate, stabilization, mirroring) and the sound (input, sample rate, channels, bitrate, processing)">
+</p>
+
+*The camera screen and Settings, in Android's emulator, whose camera films a virtual room.*
+
 ## Features
 
 - **Sound straight from the chosen input:** one `AudioRecord` reads it directly. Tap the
