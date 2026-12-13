@@ -17,8 +17,8 @@ android {
         // Single source of truth for the version. Bump on every change (see CLAUDE.md):
         // versionName is the semver shown to users and names the APK, versionCode must strictly
         // increase or Android refuses the update.
-        versionCode = 79
-        versionName = "0.14.0"
+        versionCode = 80
+        versionName = "0.14.1"
     }
 
     // No Google-encrypted dependency list in the APK signing block, as in the voice recorder.

@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Range
 import android.view.Surface
+import androidx.annotation.ChecksSdkIntAtLeast
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -283,7 +284,7 @@ class CameraController(context: Context, private val onError: (message: String, 
      * mirrored.
      */
     private fun output(surface: Surface): OutputConfiguration = OutputConfiguration(surface).apply {
-        if (surface === previewSurface && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (surface === previewSurface && CAN_SET_PREVIEW_MIRROR) {
             mirrorMode = if (mirrorPreview) OutputConfiguration.MIRROR_MODE_AUTO else OutputConfiguration.MIRROR_MODE_NONE
         }
     }
@@ -383,6 +384,7 @@ class CameraController(context: Context, private val onError: (message: String, 
 
     companion object {
         /** Whether a camera can be told how to mirror its preview (`OutputConfiguration.setMirrorMode`, Android 13). */
+        @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.TIRAMISU)
         val CAN_SET_PREVIEW_MIRROR = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
         private const val STOP_TIMEOUT_S = 3L

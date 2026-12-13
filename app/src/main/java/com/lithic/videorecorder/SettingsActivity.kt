@@ -13,9 +13,9 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 
 /**
- * The defaults: picture (camera, size, frame rate, bitrate, stabilization), sound (as the voice
- * recorder records it: sample rate, channels, bitrate, processing, a WAV copy) and files (folder,
- * names). Each row shows its value and opens a choice; the choices offered are what this phone's
+ * The defaults: picture (camera, size, frame rate, bitrate, stabilization, the front camera's
+ * preview mirrored or not), sound (the input, and as the voice recorder records it: sample rate,
+ * channels, bitrate, processing, a WAV copy) and files (folder, the card, names). Each row shows its value and opens a choice; the choices offered are what this phone's
  * camera and encoders can actually do.
  */
 class SettingsActivity : AppCompatActivity() {
@@ -128,8 +128,9 @@ class SettingsActivity : AppCompatActivity() {
                 refresh()
             }
         }
-        // Before Android 13 a camera can't be told how to mirror its preview: the front's is.
-        if (CameraController.CAN_SET_PREVIEW_MIRROR) {
+        // Before Android 13 a camera can't be told how to mirror its preview: the front's is. And
+        // only a front camera's preview is mirrored at all.
+        if (CameraController.CAN_SET_PREVIEW_MIRROR && CameraCatalog.cameras(this).any { it.frontFacing }) {
             row(R.string.setting_mirror_preview, { getString(if (settings.mirrorFrontPreview) R.string.mirror_preview_on else R.string.mirror_preview_off) }) {
                 settings.mirrorFrontPreview = !settings.mirrorFrontPreview
                 refresh()
