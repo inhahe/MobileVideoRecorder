@@ -526,6 +526,9 @@ class MainActivity : AppCompatActivity() {
             stopRecording()
             return
         }
+        // The last take's message is done with: the next take's comes when it ends.
+        message?.dismiss()
+        message = null
         if (!hasCapturePermissions()) {
             // Asked for: whatever was answered before, the user wants to record now.
             permissionsAsked = false
@@ -650,7 +653,7 @@ class MainActivity : AppCompatActivity() {
         val file = report.files.firstOrNull()
         if (file == null) {
             val why = failure ?: reason ?: getString(R.string.no_picture)
-            Snackbar.make(binding.screen, getString(R.string.nothing_recorded, why), Snackbar.LENGTH_LONG).show()
+            showMessage(getString(R.string.nothing_recorded, why), Snackbar.LENGTH_LONG)
             return
         }
         MediaScannerConnection.scanFile(this, (report.files + report.wavFiles).map { it.absolutePath }.toTypedArray(), null, null)
@@ -687,10 +690,27 @@ class MainActivity : AppCompatActivity() {
             null -> {}
         }
         if (!report.timedExactly) lines.add(getString(R.string.timed_estimate))
-        Snackbar.make(binding.screen, lines.joinToString("\n"), Snackbar.LENGTH_INDEFINITE)
-            .setAction(R.string.play) { play(file) }
-            .apply { view.findViewById<android.widget.TextView>(com.google.android.material.R.id.snackbar_text)?.maxLines = 8 }
-            .show()
+        showMessage(lines.joinToString("\n"), Snackbar.LENGTH_INDEFINITE, R.string.play to { play(file) })
+    }
+
+    /** The message after the last take, while it shows. */
+    private var message: Snackbar? = null
+
+    /**
+     * Shows [text] after a take for [duration] (`Snackbar.LENGTH_*`; indefinite: until closed),
+     * with [action]'s label and what it does as its one button, if given. It stands above the
+     * panel, covering none of the controls, and closes when tapped or swiped away, or as the next
+     * take starts ([onRecordPressed]).
+     */
+    private fun showMessage(text: String, duration: Int, action: Pair<Int, () -> Unit>? = null) {
+        message?.dismiss()
+        message = Snackbar.make(binding.messages, text, duration).apply {
+            anchorView = binding.panel
+            action?.let { (label, run) -> setAction(label) { run() } }
+            view.findViewById<TextView>(com.google.android.material.R.id.snackbar_text)?.maxLines = 8
+            view.setOnClickListener { dismiss() }
+            show()
+        }
     }
 
     private fun play(file: File) {

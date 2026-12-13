@@ -266,4 +266,11 @@
             android:textSize="12sp"
             tools:text="1080p · 30 fps · 17 Mbit/s · about 9.5 hours left" />
     </LinearLayout>
+
+    <!-- Where the messages after a take show (MainActivity.showMessage): a CoordinatorLayout, so
+         that one can be swiped away; empty, it lets touches through to the screen below. -->
+    <androidx.coordinatorlayout.widget.CoordinatorLayout
+        android:id="@+id/messages"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
 </FrameLayout>
