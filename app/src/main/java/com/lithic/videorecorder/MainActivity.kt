@@ -336,7 +336,7 @@ class MainActivity : AppCompatActivity() {
             ph = h
             pw = (h * aspect).toInt()
         }
-        val lp = binding.preview.layoutParams as FrameLayout.LayoutParams
+        val lp = binding.preview.layoutParams as androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams
         if (lp.width != pw || lp.height != ph || lp.topMargin != topInset) {
             lp.width = pw
             lp.height = ph
@@ -526,9 +526,6 @@ class MainActivity : AppCompatActivity() {
             stopRecording()
             return
         }
-        // The last take's message is done with: the next take's comes when it ends.
-        message?.dismiss()
-        message = null
         if (!hasCapturePermissions()) {
             // Asked for: whatever was answered before, the user wants to record now.
             permissionsAsked = false
@@ -601,6 +598,9 @@ class MainActivity : AppCompatActivity() {
         settings.rememberBaseName(base)
         settings.nextBaseName = null
         recording = rec
+        // The last take's message is done with, now that another take has started (not on a
+        // Record that started none): this one's comes when it ends.
+        message?.dismiss()
         recordingStartedAt = SystemClock.elapsedRealtime()
         binding.nameValue.setTextIfChanged(getString(R.string.recording_to, file.name))
         lastSpaceCheckMs = 0L
@@ -690,7 +690,7 @@ class MainActivity : AppCompatActivity() {
             null -> {}
         }
         if (!report.timedExactly) lines.add(getString(R.string.timed_estimate))
-        showMessage(lines.joinToString("\n"), Snackbar.LENGTH_INDEFINITE, R.string.play to { play(file) })
+        showMessage(lines.joinToString("\n"), Snackbar.LENGTH_INDEFINITE, play = file)
     }
 
     /** The message after the last take, while it shows. */
@@ -698,17 +698,22 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Shows [text] after a take for [duration] (`Snackbar.LENGTH_*`; indefinite: until closed),
-     * with [action]'s label and what it does as its one button, if given. It stands above the
-     * panel, covering none of the controls, and closes when tapped or swiped away, or as the next
-     * take starts ([onRecordPressed]).
+     * with a Play button for the video [play], if given; one shown already gives way to it. It
+     * stands above the panel, covering none of the controls (at the bottom while the panel is
+     * hidden), and closes when tapped or swiped away (the screen is a CoordinatorLayout), or as
+     * the next take starts.
      */
-    private fun showMessage(text: String, duration: Int, action: Pair<Int, () -> Unit>? = null) {
-        message?.dismiss()
-        message = Snackbar.make(binding.messages, text, duration).apply {
-            anchorView = binding.panel
-            action?.let { (label, run) -> setAction(label) { run() } }
+    private fun showMessage(text: String, duration: Int, play: File? = null) {
+        message = Snackbar.make(binding.screen, text, duration).apply {
+            anchorView = binding.panel.takeIf { it.visibility == View.VISIBLE }
+            play?.let { file -> setAction(R.string.play) { play(file) } }
             view.findViewById<TextView>(com.google.android.material.R.id.snackbar_text)?.maxLines = 8
             view.setOnClickListener { dismiss() }
+            addCallback(object : Snackbar.Callback() {
+                override fun onDismissed(bar: Snackbar, event: Int) {
+                    if (message === bar) message = null
+                }
+            })
             show()
         }
     }

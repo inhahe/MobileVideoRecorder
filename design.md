@@ -243,8 +243,9 @@ main thread (it waits for the camera and the encoders) while the preview's surfa
 closes the camera at once, waiting for it (`surfaceDestroyed`): the take's picture ends there, and
 the stop finds the camera closed, the encoder's surface free. The result comes back as a snackbar
 with **Play** (a `FileProvider` URI to the video player), above the panel so that it covers no
-control (`MainActivity.showMessage`, anchored to the panel, in a `CoordinatorLayout` laid over the
-screen so that it can be swiped away); a tap or the next Record closes it too.
+control (`MainActivity.showMessage`, anchored to the panel while it shows); the screen's root is a
+`CoordinatorLayout`, which sees only the touches no control takes, so that it can be swiped away;
+a tap closes it too, and so does the next take as it starts.
 
 A take cut off anyhow plays to its last whole fragment (*Files*). An uncaught exception on any
 thread does better: it finishes the take in progress, into an ordinary MP4, before Android's own

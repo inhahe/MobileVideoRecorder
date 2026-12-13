@@ -17,8 +17,8 @@ android {
         // Single source of truth for the version. Bump on every change (see CLAUDE.md):
         // versionName is the semver shown to users and names the APK, versionCode must strictly
         // increase or Android refuses the update.
-        versionCode = 81
-        versionName = "0.14.2"
+        versionCode = 82
+        versionName = "0.14.3"
     }
 
     // No Google-encrypted dependency list in the APK signing block, as in the voice recorder.
@@ -94,6 +94,8 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
+    // The camera screen's root (activity_main.xml), used directly, not only through Material.
+    implementation("androidx.coordinatorlayout:coordinatorlayout:1.2.0")
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
     implementation("androidx.activity:activity-ktx:1.9.1")
 

@@ -63,7 +63,7 @@ directly recorded it fine.
   plays straight through, the paused stretch left out of the picture and the sound alike, in step,
   and the timer counts only what is recorded.
 - **After each video:** its name and length, a **Play** button, and what went wrong if anything did,
-  in a message above the controls; tap it or swipe it away to close it (the next Record closes it too).
+  in a message above the controls; tap it or swipe it away to close it (the next video closes it too).
 - **Next to nothing lost to a crash or a dead battery:** the video is written in one-second
   fragments as it records, so a take cut off any way at all still plays: the picture to a second
   or two before the end, the sound to a couple of seconds less (it is held back a moment, to put

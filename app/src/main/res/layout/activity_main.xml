@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- A CoordinatorLayout, laid out as a FrameLayout (layout_gravity), so that the message after a
+     take can be swiped away (MainActivity.showMessage). It sees only the touches no control
+     takes. -->
+<androidx.coordinatorlayout.widget.CoordinatorLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/screen"
@@ -266,11 +269,4 @@
             android:textSize="12sp"
             tools:text="1080p · 30 fps · 17 Mbit/s · about 9.5 hours left" />
     </LinearLayout>
-
-    <!-- Where the messages after a take show (MainActivity.showMessage): a CoordinatorLayout, so
-         that one can be swiped away; empty, it lets touches through to the screen below. -->
-    <androidx.coordinatorlayout.widget.CoordinatorLayout
-        android:id="@+id/messages"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent" />
-</FrameLayout>
+</androidx.coordinatorlayout.widget.CoordinatorLayout>
