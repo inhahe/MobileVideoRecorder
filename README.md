@@ -104,15 +104,18 @@ message after the video says so.
 
 ## Building and installing
 
+Needs JDK 17 or later and the Android SDK, which `local.properties` points at (`sdk.dir=`, with
+forward slashes).
+
 ```
-build-apk.bat          builds VideoRecorder-<version>.apk in this folder
-update-phone.bat       builds, then installs onto the phone connected over USB (USB debugging on)
+gradlew assembleDebug                                      (./gradlew on Linux and macOS)
+adb install -r app/build/outputs/apk/debug/app-debug.apk   (USB debugging on)
+gradlew testDebugUnitTest                                  (the tests, on the JVM)
 ```
 
-Or copy the APK to the phone and open it there. `local.properties` must point at the Android SDK
-(`sdk.dir=`, forward slashes). It may also name a keystore to sign with (`debugKeystore=`); without
-one, the build signs with this PC's own debug key, and its APK can't update a copy installed from a
-release, which is signed with another.
+Or copy the APK to the phone and open it there. `local.properties` may also name a keystore to
+sign with (`debugKeystore=`); without one, the build signs with your own debug key, and its APK
+can't update a copy installed from a release, which is signed with another.
 
 ## Limits
 

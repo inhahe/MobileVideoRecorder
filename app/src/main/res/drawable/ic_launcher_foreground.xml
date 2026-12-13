@@ -3,14 +3,15 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- The 24-unit microphone, 2.6x (62.4 units), centred in the 108-unit adaptive icon:
-         translate = (108 - 62.4) / 2. -->
+    <!-- The 24-unit video camera (Material's "videocam"), 2.6x (62.4 units), centred in the
+         108-unit adaptive icon: translate = (108 - 62.4) / 2. Its 18 x 12 body stays inside the
+         icon's 66-unit safe circle, whatever shape the launcher cuts. -->
     <group android:scaleX="2.6"
         android:scaleY="2.6"
         android:translateX="22.8"
         android:translateY="22.8">
         <path
             android:fillColor="#FFFFFF"
-            android:pathData="M12,14c1.66,0 3,-1.34 3,-3V5c0,-1.66 -1.34,-3 -3,-3S9,3.34 9,5v6c0,1.66 1.34,3 3,3zM17,11c0,2.76 -2.24,5 -5,5s-5,-2.24 -5,-5H5c0,3.53 2.61,6.43 6,6.92V21h2v-3.08c3.39,-0.49 6,-3.39 6,-6.92h-2z" />
+            android:pathData="M17,10.5V7c0,-0.55 -0.45,-1 -1,-1H4c-0.55,0 -1,0.45 -1,1v10c0,0.55 0.45,1 1,1h12c0.55,0 1,-0.45 1,-1v-3.5l4,4v-11l-4,4z" />
     </group>
 </vector>
